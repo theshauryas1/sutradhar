@@ -1,0 +1,56 @@
+steps:
+  - name: "node:24-alpine"
+    dir: "frontend"
+    entrypoint: "sh"
+    args: ["-c", "npm ci && npm run build"]
+
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-f"
+      - "infra/gcp/Dockerfile.gateway"
+      - "-t"
+      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-gateway:$SHORT_SHA"
+      - "."
+
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-f"
+      - "infra/gcp/Dockerfile.backend"
+      - "-t"
+      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:$SHORT_SHA"
+      - "."
+
+  - name: "gcr.io/cloud-builders/docker"
+    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-gateway:$SHORT_SHA"]
+
+  - name: "gcr.io/cloud-builders/docker"
+    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:$SHORT_SHA"]
+
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    entrypoint: "gcloud"
+    args:
+      - "run"
+      - "deploy"
+      - "sutradhar-gateway"
+      - "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-gateway:$SHORT_SHA"
+      - "--region=${_REGION}"
+      - "--platform=managed"
+      - "--set-secrets=GOOGLE_API_KEY=sutradhar-google-api-key:latest"
+
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    entrypoint: "gcloud"
+    args:
+      - "run"
+      - "deploy"
+      - "sutradhar-control-plane"
+      - "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:$SHORT_SHA"
+      - "--region=${_REGION}"
+      - "--platform=managed"
+      - "--set-env-vars=SUTRADHAR_ENVIRONMENT=gcp,SUTRADHAR_STORAGE_BACKEND=firestore,SUTRADHAR_BLOB_BACKEND=gcs,SUTRADHAR_ARMOR_BACKEND=gcp,SUTRADHAR_AUTH_MODE=google_oauth"
+      - "--set-secrets=GOOGLE_API_KEY=sutradhar-google-api-key:latest"
+
+substitutions:
+  _REGION: "us-central1"
+  _REPO: "sutradhar"

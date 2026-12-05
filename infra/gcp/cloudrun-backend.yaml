@@ -1,0 +1,38 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: sutradhar-control-plane
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "5"
+    spec:
+      serviceAccountName: sutradhar-runner@PROJECT_ID.iam.gserviceaccount.com
+      containers:
+        - image: us-central1-docker.pkg.dev/PROJECT_ID/sutradhar/sutradhar-control-plane:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: SUTRADHAR_ENVIRONMENT
+              value: gcp
+            - name: SUTRADHAR_STORAGE_BACKEND
+              value: firestore
+            - name: SUTRADHAR_BLOB_BACKEND
+              value: gcs
+            - name: SUTRADHAR_ARMOR_BACKEND
+              value: gcp
+            - name: SUTRADHAR_AUTH_MODE
+              value: google_oauth
+            - name: SUTRADHAR_GCP_PROJECT_ID
+              value: PROJECT_ID
+            - name: SUTRADHAR_GCS_BUCKET
+              value: PROJECT_ID-sutradhar-workspaces
+          envFrom: []
+          resources:
+            limits:
+              cpu: "2"
+              memory: 2Gi
