@@ -46,6 +46,14 @@ flowchart LR
 - $P \cap F = \varnothing$ is validated at startup by `ModelPoolConfig`.
 - Coding and Independent QA share zero primary or fallback models.
 
+## Documentation
+
+- [Product Requirements Document (PRD)](docs/PRD.md)
+- [System Architecture & Diagrams](docs/ARCHITECTURE.md)
+- [REST, SSE & Gemini Live WebSocket API](docs/API_AND_WEBSOCKET.md)
+- [Codebase & File Guide](docs/CODEBASE_GUIDE.md)
+- [Local Setup & Google Cloud Deployment](docs/DEPLOYMENT_AND_GCP.md)
+
 ## Local Quickstart
 
 ### 1. Configure environment
