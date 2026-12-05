@@ -50,6 +50,7 @@ flowchart LR
 
 - [Product Requirements Document (PRD)](docs/PRD.md)
 - [System Architecture & Diagrams](docs/ARCHITECTURE.md)
+- [Unified Architecture Take-Notes](docs/ARCHITECTURE_NOTES.md)
 - [REST, SSE & Gemini Live WebSocket API](docs/API_AND_WEBSOCKET.md)
 - [Codebase & File Guide](docs/CODEBASE_GUIDE.md)
 - [Local Setup & Google Cloud Deployment](docs/DEPLOYMENT_AND_GCP.md)
