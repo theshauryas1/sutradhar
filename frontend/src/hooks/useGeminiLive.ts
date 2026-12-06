@@ -99,6 +99,15 @@ export function useGeminiLive({
   const reconnectAttemptRef = useRef(0);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const prevLangRef = useRef(language);
+  useEffect(() => {
+    if (prevLangRef.current === language) return;
+    prevLangRef.current = language;
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && sessionActiveRef.current) {
+      ws.send(JSON.stringify({ type: 'set_language', language }));
+    }
+  }, [language]);
   const captureCtxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const playCtxRef = useRef<AudioContext | null>(null);

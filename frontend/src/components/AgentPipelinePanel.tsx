@@ -1,29 +1,71 @@
 import { useState } from 'react';
-import { Bot, Bug, Play, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Bot, CheckCircle2, Download, ExternalLink, FileCode2, Play, Terminal } from 'lucide-react';
 import { api } from '../api';
-import type { ProjectRecord } from '../types';
+import type { LiveCodingEntry, ProjectRecord } from '../types';
 
 interface Props {
   ownerId: string;
   project: ProjectRecord;
+  files?: string[];
+  liveCodingLogs?: LiveCodingEntry[];
+  onOpenFiles?: () => void;
   onUpdated: (project: ProjectRecord) => void;
 }
 
-export function AgentPipelinePanel({ ownerId, project, onUpdated }: Props) {
+export function AgentPipelinePanel({
+  ownerId,
+  project,
+  files = [],
+  liveCodingLogs = [],
+  onOpenFiles,
+  onUpdated,
+}: Props) {
   const [resuming, setResuming] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  if (project.tasks.length === 0 && project.stage === 'awaiting_plan_approval') {
+    return null;
+  }
 
   const handleResume = async () => {
     setResuming(true);
+    setErr(null);
     try {
       const updated = await api.resumeProject(project.id, ownerId);
       onUpdated(updated);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Resume failed');
     } finally {
       setResuming(false);
     }
   };
 
+  const handleDownloadZip = async () => {
+    setDownloading(true);
+    setErr(null);
+    try {
+      await api.downloadZip(project.id, project.name, ownerId);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Download failed');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const completedTasks = project.tasks.filter((t) => t.status === 'completed').length;
+  const isBuilding = ['orchestrating', 'coding', 'qa_testing', 'security_review', 'deploying_preview'].includes(
+    project.stage
+  );
+  const latestQa = project.qa_reports[project.qa_reports.length - 1];
+  const latestSec = project.security_reports[project.security_reports.length - 1];
+  const seriousBreak =
+    project.stage === 'failed' ||
+    (latestQa && !latestQa.passed && project.stage !== 'awaiting_deploy_approval') ||
+    (latestSec && !latestSec.approved && project.stage !== 'awaiting_deploy_approval');
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {project.stage === 'paused_model_unavailable' && (
         <div
           className="card"
@@ -49,171 +91,191 @@ export function AgentPipelinePanel({ ownerId, project, onUpdated }: Props) {
         </div>
       )}
 
-      {project.stage === 'failed' && project.error_message && (
+      {/* Only surface QA/Security if something serious breaks */}
+      {seriousBreak && (
         <div className="card" style={{ borderColor: 'rgba(239, 68, 68, 0.5)' }}>
-          <strong style={{ color: '#f87171' }}>Execution Halted: </strong>
-          <span style={{ fontSize: '0.85rem' }}>{project.error_message}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <AlertTriangle size={16} color="#f87171" />
+            <strong style={{ color: '#f87171' }}>
+              {project.stage === 'failed' ? 'Build / Verification Issue' : 'Automated Repair In Progress'}
+            </strong>
+          </div>
+          {project.error_message && (
+            <div style={{ fontSize: '0.84rem', marginBottom: 6 }}>{project.error_message}</div>
+          )}
+          {latestQa && !latestQa.passed && (
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+              QA: {latestQa.summary}
+            </div>
+          )}
+          {latestSec && !latestSec.approved && (
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+              Security: {latestSec.summary}
+            </div>
+          )}
         </div>
       )}
 
+      {/* Build Progress / Result Card inside Chat */}
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <Bot size={18} color="#38bdf8" />
-            3. Google ADK Multi-Agent Engineering Tasks
+            {project.preview ? (
+              <CheckCircle2 size={18} color="#22c55e" />
+            ) : (
+              <Bot size={18} color="#38bdf8" />
+            )}
+            {project.preview
+              ? `Build Ready — ${project.name}`
+              : isBuilding
+                ? `Building in Parallel (${completedTasks}/${project.tasks.length} tasks)...`
+                : `Engineering Progress (${completedTasks}/${project.tasks.length})`}
           </h2>
-          <span className="pill blue">{project.tasks.length} tasks</span>
+          <span className={`pill ${project.preview ? 'green' : 'blue'}`}>
+            {project.preview ? 'Preview Ready' : project.stage.replace(/_/g, ' ')}
+          </span>
         </div>
 
-        {project.tasks.length === 0 ? (
-          <div style={{ color: 'var(--text-dim)', fontSize: '0.84rem' }}>
-            Approve the plan above to dispatch tasks to the Engineering Manager, Coding Agent, and Analytics Agent.
+        {project.tasks.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: project.preview ? 14 : 0 }}>
+            {project.tasks.map((t) => (
+              <div
+                key={t.id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 10,
+                  background: 'var(--bg-inset)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  padding: '8px 10px',
+                  fontSize: '0.83rem',
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <strong>{t.title}</strong>
+                  {t.output_summary && (
+                    <div style={{ fontSize: '0.77rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                      {t.output_summary.slice(0, 140)}
+                    </div>
+                  )}
+                </div>
+                <span
+                  className={`pill ${
+                    t.status === 'completed'
+                      ? 'green'
+                      : t.status === 'running'
+                        ? 'blue'
+                        : t.status === 'paused'
+                          ? 'amber'
+                          : 'red'
+                  }`}
+                >
+                  {t.status}
+                </span>
+              </div>
+            ))}
           </div>
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Task</th>
-                <th>Assigned Role</th>
-                <th>Status</th>
-                <th>Model Used</th>
-                <th>Summary</th>
-              </tr>
-            </thead>
-            <tbody>
-              {project.tasks.map((t) => (
-                <tr key={t.id}>
-                  <td>
-                    <strong>{t.title}</strong>
-                  </td>
-                  <td>
-                    <span className="pill purple">{t.assigned_role}</span>
-                  </td>
-                  <td>
-                    <span
-                      className={`pill ${
-                        t.status === 'completed'
-                          ? 'green'
-                          : t.status === 'running'
-                            ? 'blue'
-                            : t.status === 'paused'
-                              ? 'amber'
-                              : 'red'
-                      }`}
-                    >
-                      {t.status}
-                    </span>
-                  </td>
-                  <td className="mono">{t.last_model_used ?? '—'}</td>
-                  <td style={{ color: 'var(--text-muted)', maxWidth: 320 }}>
-                    {t.output_summary ? `${t.output_summary.slice(0, 120)}...` : 'Pending'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
         )}
-      </div>
 
-      <div className="grid-2">
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">
-              <Bug size={18} color="#f59e0b" />
-              Independent QA Reports (gemini-3.8-flash)
-            </h2>
-            <span className="pill amber">{project.qa_reports.length} runs</span>
-          </div>
-          {project.qa_reports.length === 0 ? (
-            <div style={{ color: 'var(--text-dim)', fontSize: '0.84rem' }}>
-              QA runs independently after Coding completes.
+        {(isBuilding || liveCodingLogs.length > 0) && (
+          <div
+            style={{
+              marginBottom: files.length > 0 || project.preview ? 14 : 6,
+              background: 'var(--bg-inset)',
+              border: '1px solid var(--border)',
+              borderRadius: 8,
+              padding: '8px 10px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+              <Terminal size={13} color="#38bdf8" />
+              <span style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                {isBuilding ? 'Live Coding Activity' : 'Recent Coding Activity'}
+              </span>
+              {isBuilding && (
+                <span className="pill blue" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                  live
+                </span>
+              )}
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {project.qa_reports.map((qa) => (
-                <div
-                  key={qa.report_id}
-                  style={{
-                    background: 'var(--bg-inset)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 8,
-                    padding: 10,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                    <strong>Attempt #{qa.attempt}</strong>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <span className="pill mono">{qa.model_used}</span>
-                      <span className={`pill ${qa.passed ? 'green' : 'red'}`}>
-                        {qa.passed ? 'PASSED' : 'FAILED -> REPAIR'}
-                      </span>
-                    </div>
+            {liveCodingLogs.length === 0 ? (
+              <div className="mono" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                Waiting for coding agent tool calls...
+              </div>
+            ) : (
+              <div
+                className="mono"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 3,
+                  maxHeight: 150,
+                  overflowY: 'auto',
+                  fontSize: '0.74rem',
+                }}
+              >
+                {liveCodingLogs.slice(-12).map((entry) => (
+                  <div key={entry.id} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
+                    <span style={{ color: '#38bdf8', flexShrink: 0 }}>[{entry.role}]</span>
+                    <span style={{ color: 'var(--text-primary)', wordBreak: 'break-word' }}>
+                      {entry.detail}
+                    </span>
                   </div>
-                  <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{qa.summary}</div>
-                  {qa.issues.length > 0 && (
-                    <ul style={{ margin: '6px 0 0 18px', fontSize: '0.78rem', color: '#fca5a5' }}>
-                      {qa.issues.map((i, idx) => (
-                        <li key={idx}>
-                          [{i.severity}] {i.file ? `${i.file}: ` : ''}
-                          {i.description}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {files.length > 0 && (
+          <div style={{ marginBottom: project.preview ? 14 : 6 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                Files Generated ({files.length})
+              </span>
+              {onOpenFiles && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '2px 8px', fontSize: '0.72rem' }}
+                  onClick={onOpenFiles}
+                >
+                  Inspect Files
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {files.map((f) => (
+                <span key={f} className="pill mono" style={{ fontSize: '0.74rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <FileCode2 size={12} />
+                  {f}
+                </span>
               ))}
             </div>
-          )}
-        </div>
-
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">
-              <ShieldCheck size={18} color="#22c55e" />
-              Security Manager Reviews (gemini-4-carbon)
-            </h2>
-            <span className="pill green">{project.security_reports.length} reviews</span>
           </div>
-          {project.security_reports.length === 0 ? (
-            <div style={{ color: 'var(--text-dim)', fontSize: '0.84rem' }}>
-              Security review executes once Independent QA passes.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {project.security_reports.map((sec) => (
-                <div
-                  key={sec.report_id}
-                  style={{
-                    background: 'var(--bg-inset)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 8,
-                    padding: 10,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                    <strong>Review #{sec.attempt}</strong>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <span className="pill mono">{sec.model_used}</span>
-                      <span className={`pill ${sec.approved ? 'green' : 'red'}`}>
-                        {sec.approved ? 'APPROVED' : 'BLOCKED'}
-                      </span>
-                    </div>
-                  </div>
-                  <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{sec.summary}</div>
-                  {sec.findings.length > 0 && (
-                    <ul style={{ margin: '6px 0 0 18px', fontSize: '0.78rem', color: '#fca5a5' }}>
-                      {sec.findings.map((f, idx) => (
-                        <li key={idx}>
-                          [{f.severity}] {f.category}: {f.description}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        )}
+
+        {err && <div className="pill red" style={{ marginBottom: 10 }}>{err}</div>}
+
+        {project.preview && (
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <a href={project.preview.url} target="_blank" rel="noreferrer" className="btn btn-success">
+              <ExternalLink size={15} />
+              Preview
+            </a>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={downloading}
+              onClick={handleDownloadZip}
+            >
+              <Download size={15} />
+              {downloading ? 'Preparing ZIP...' : 'Download ZIP'}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -56,12 +56,10 @@ Sutradhar is a voice-driven autonomous software engineering platform where teams
 
 | Role | Primary Model | Fallback Model | Lifecycle / Notes |
 | :--- | :--- | :--- | :--- |
-| **Continuous Voice** | `gemini-3.8-live` | `gemini-live-2.5-flash-native-audio` | Fallback retiring **Dec 13, 2026** (temporary only). Note: `gemini-4-live` is not in official model lifecycle docs. |
-| **Engineering Manager** | `gemini-4-neon` | `gemini-3.5-flash` | Coordinates engineering sub-agents & repair loops. |
-| **Coding Agent** | `gemini-4-argon` | `gemini-3.7-flash` | Fallback noted as retiring **Jan 28, 2027**. |
-| **Data Analytics / ML** | `gemini-4-hydrogen` | `gemini-3.5-flash-lite` | Conditional Vertex AI / BigQuery workloads. |
-| **Independent QA Manager** | `gemini-3.8-flash` | `gemini-3.1-flash-lite` | Kept on a separate model family from Coding/EngMgr. |
-| **Security Manager** | `gemini-4-carbon` | `gemini-3.8-flash-cyber` | Security audits, guardrails, vulnerability checks. |
+| **Continuous Voice** | `gemini-3.8-live` | Real-time WebSocket resumption | Google Gemini Live API (`GOOGLE_API_KEY`). |
+| **Planning & Coding** | `openai/gpt-oss-120b` (Groq) | `qwen/qwen3.8-27b` (Groq), `minimaxai/minimax-m3.1-flash` (NVIDIA NIM) | Same primary model for Planning & Coding; paced for Groq free-tier limits (~30 RPM, 8,000 TPM). |
+| **Engineering Manager / Analytics / DevOps** | `openai/gpt-oss-120b` (Groq) | `qwen/qwen3.8-27b` (Groq), `minimaxai/minimax-m3.1-flash` (NVIDIA NIM) | Coordinates engineering tasks & build/preview. |
+| **Independent QA & Security Manager** | `openai/gpt-oss-20b` (Groq) | `nvidia/nemotron-3.5-lightning-30b-a3b` (NVIDIA NIM), `gemini-3.5-flash-lite` | Isolated from Planning/Coding models (`CODING ∩ QA = ∅`) to avoid self-review bias. |
 
 All model calls pass through **Model Armor -> LLM Gateway -> Model Router -> Fallback Registry** under IAM controls.
 
@@ -80,3 +78,16 @@ All model calls pass through **Model Armor -> LLM Gateway -> Model Router -> Fal
 
 - **Session Retention Policy:** Temporary conversation transcripts and intermediate planning drafts are **deleted post-session**, while **final deliverables and a short summary** are retained.
 - **Cost Controls:** Tracked against the **\$100 GCP hackathon credit** budget via Cloud Billing, Cloud Monitoring, Cloud Logging, and Cloud Trace.
+
+---
+
+## 8. Live Prototype Implementation Notes (Cloud Run + Vertex AI)
+
+- **Auth & Isolation:** Google-only OAuth (`SUTRADHAR_AUTH_MODE=google_oauth`); each owner sees only their own projects, memory, and workspace files.
+- **Per-Account Memory (`AccountMemory`):** Plain-text 2–4 line summary (`GET/PUT/DELETE /api/memory`) stored per account, injected into voice & planning prompts, auto-refreshed after plans/builds/voice sessions, and editable/deletable in the sidebar.
+- **Chat-First Flow & Live Coding:** Plan appears in chat with a **Download Plan** (`.md`) button; no files are generated until owner approval. After approval, coding tasks stream real-time `coding.activity` and `file.ready` SSE events to the **Live Coding Activity** feed (`openai/gpt-oss-120b`, serialized & TPM-paced for Groq free tier), while Independent QA and Security (`openai/gpt-oss-20b`, fallback `nvidia/nemotron-3.5-lightning-30b-a3b` → `gemini-3.5-flash-lite`) run in parallel with a 2-try repair cap (surfacing only real blockers).
+- **Delivery (Preview + ZIP):** Stops at the 24-hour temporary preview + single **Download ZIP** (`GET /api/projects/{id}/download`), skipping production deployment for hackathon speed and cost safety.
+- **Active Disjoint Model Pools (`P ∩ F = ∅`, `CODING ∩ QA = ∅`):**
+  - Primary `P`: `openai/gpt-oss-120b` (Planning, Coding, Concierge, Analytics, DevOps, Input Processor), `openai/gpt-oss-20b` (QA, Security)
+  - Fallback `F`: `qwen/qwen3.8-27b`, `minimaxai/minimax-m3.1-flash` (Planning/Coding/Analytics/DevOps fallback); `nvidia/nemotron-3.5-lightning-30b-a3b`, `gemini-3.5-flash-lite` (QA/Security fallback)
+  - Voice Live: `gemini-3.8-live` via Gemini Live API (`GOOGLE_API_KEY`) with live mid-session `EN` / `HI` switching.

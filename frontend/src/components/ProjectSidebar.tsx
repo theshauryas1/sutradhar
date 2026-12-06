@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api';
 import type { ProjectRecord } from '../types';
 
 declare global {
@@ -53,6 +54,34 @@ export function ProjectSidebar({
   onSignOut,
 }: Props) {
   const gsiRef = useRef<HTMLDivElement | null>(null);
+  const [memoryText, setMemoryText] = useState('');
+  const [editingMemory, setEditingMemory] = useState(false);
+  const [memoryDraft, setMemoryDraft] = useState('');
+
+  useEffect(() => {
+    if (editingMemory) return;
+    void api
+      .getMemory(ownerId)
+      .then((m) => {
+        setMemoryText(m.summary || '');
+        setMemoryDraft(m.summary || '');
+      })
+      .catch(() => {});
+  }, [ownerId, projects.length, selectedProjectId, editingMemory]);
+
+  const handleSaveMemory = async () => {
+    const saved = await api.saveMemory(memoryDraft, ownerId);
+    setMemoryText(saved.summary);
+    setMemoryDraft(saved.summary);
+    setEditingMemory(false);
+  };
+
+  const handleDeleteMemory = async () => {
+    await api.deleteMemory(ownerId);
+    setMemoryText('');
+    setMemoryDraft('');
+    setEditingMemory(false);
+  };
 
   useEffect(() => {
     if (authMode !== 'google_oauth' || !googleClientId || signedInEmail || !gsiRef.current) {
@@ -337,6 +366,70 @@ export function ProjectSidebar({
               हिन्दी / Hinglish
             </button>
           </div>
+        </div>
+
+        {/* Account Memory (2-4 lines, editable & deletable) */}
+        <div
+          style={{
+            padding: '10px 4px',
+            borderTop: '1px solid var(--border)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+              Account Memory
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: '2px 7px', fontSize: '0.7rem' }}
+                onClick={() => {
+                  setMemoryDraft(memoryText);
+                  setEditingMemory((v) => !v);
+                }}
+              >
+                {editingMemory ? 'Cancel' : 'Edit'}
+              </button>
+              {memoryText && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '2px 7px', fontSize: '0.7rem', color: '#f87171' }}
+                  onClick={() => void handleDeleteMemory()}
+                >
+                  Delete
+                </button>
+              )}
+            </div>
+          </div>
+          {editingMemory ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <textarea
+                className="input"
+                rows={3}
+                style={{ fontSize: '0.74rem', resize: 'vertical' }}
+                value={memoryDraft}
+                onChange={(e) => setMemoryDraft(e.target.value)}
+                placeholder="2-4 lines: who you are, business, language, past builds..."
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                onClick={() => void handleSaveMemory()}
+              >
+                Save Memory
+              </button>
+            </div>
+          ) : (
+            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', whiteSpace: 'pre-line', lineHeight: 1.4 }}>
+              {memoryText || 'No saved memory yet (auto-updates after each build).'}
+            </div>
+          )}
         </div>
 
         {/* User / Identity Card */}

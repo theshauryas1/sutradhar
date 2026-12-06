@@ -99,44 +99,49 @@ class ModelPoolConfig(BaseModel):
 
 
 def default_pool_config() -> ModelPoolConfig:
-    """Default Sutradhar model allocation satisfying P ∩ F = ∅ and Coding ≠ QA."""
+    """Default Sutradhar model allocation: Groq GPT-OSS 120B (Planning/Coding) + GPT-OSS 20B (QA/Security)."""
     models = {
-        # Primary Pool (P) — matched to Sutradhar spec
-        "gemini-4-neon": ModelDefinition(
-            model_id="gemini-4-neon",
-            display_name="Gemini 4 Neon",
+        # Primary Pool (P)
+        "openai/gpt-oss-120b": ModelDefinition(
+            model_id="openai/gpt-oss-120b",
+            display_name="GPT-OSS 120B (Groq)",
             pool="primary",
-            input_cost_per_1m_usd=1.25,
-            output_cost_per_1m_usd=5.00,
+            provider="groq",
+            input_cost_per_1m_usd=0.15,
+            output_cost_per_1m_usd=0.60,
         ),
-        "gemini-4-hydrogen": ModelDefinition(
-            model_id="gemini-4-hydrogen",
-            display_name="Gemini 4 Hydrogen",
+        "openai/gpt-oss-20b": ModelDefinition(
+            model_id="openai/gpt-oss-20b",
+            display_name="GPT-OSS 20B (Groq)",
             pool="primary",
-            input_cost_per_1m_usd=0.50,
-            output_cost_per_1m_usd=2.00,
-        ),
-        "gemini-3.8-flash": ModelDefinition(
-            model_id="gemini-3.8-flash",
-            display_name="Gemini 3.8 Flash",
-            pool="primary",
-            input_cost_per_1m_usd=0.30,
-            output_cost_per_1m_usd=1.20,
-        ),
-        "gemini-4-carbon": ModelDefinition(
-            model_id="gemini-4-carbon",
-            display_name="Gemini 4 Carbon",
-            pool="primary",
-            input_cost_per_1m_usd=2.00,
-            output_cost_per_1m_usd=8.00,
+            provider="groq",
+            input_cost_per_1m_usd=0.05,
+            output_cost_per_1m_usd=0.20,
         ),
         # Fallback Pool (F) — strictly disjoint from P (P ∩ F = ∅)
-        "gemini-3.5-flash": ModelDefinition(
-            model_id="gemini-3.5-flash",
-            display_name="Gemini 3.5 Flash",
+        "qwen/qwen3.8-27b": ModelDefinition(
+            model_id="qwen/qwen3.8-27b",
+            display_name="Qwen 3.8 27B (Groq)",
             pool="fallback",
-            input_cost_per_1m_usd=0.25,
-            output_cost_per_1m_usd=1.00,
+            provider="groq",
+            input_cost_per_1m_usd=0.10,
+            output_cost_per_1m_usd=0.30,
+        ),
+        "minimaxai/minimax-m3.1-flash": ModelDefinition(
+            model_id="minimaxai/minimax-m3.1-flash",
+            display_name="MiniMax M3.1 Flash (NVIDIA NIM)",
+            pool="fallback",
+            provider="nvidia_nim",
+            input_cost_per_1m_usd=0.20,
+            output_cost_per_1m_usd=0.80,
+        ),
+        "nvidia/nemotron-3.5-lightning-30b-a3b": ModelDefinition(
+            model_id="nvidia/nemotron-3.5-lightning-30b-a3b",
+            display_name="Nemotron 3.5 Lightning 30B (NVIDIA NIM)",
+            pool="fallback",
+            provider="nvidia_nim",
+            input_cost_per_1m_usd=0.10,
+            output_cost_per_1m_usd=0.30,
         ),
         "gemini-3.5-flash-lite": ModelDefinition(
             model_id="gemini-3.5-flash-lite",
@@ -145,77 +150,54 @@ def default_pool_config() -> ModelPoolConfig:
             input_cost_per_1m_usd=0.10,
             output_cost_per_1m_usd=0.40,
         ),
-        "gemini-3.1-flash-lite": ModelDefinition(
-            model_id="gemini-3.1-flash-lite",
-            display_name="Gemini 3.1 Flash-Lite",
-            pool="fallback",
-            input_cost_per_1m_usd=0.08,
-            output_cost_per_1m_usd=0.32,
-        ),
-        "gemma-4-31b-it": ModelDefinition(
-            model_id="gemma-4-31b-it",
-            display_name="Gemma 4 31B IT",
-            pool="fallback",
-            input_cost_per_1m_usd=0.12,
-            output_cost_per_1m_usd=0.36,
-            supports_tools=False,
-        ),
-        "gemma-4-26b-a4b-it": ModelDefinition(
-            model_id="gemma-4-26b-a4b-it",
-            display_name="Gemma 4 26B MoE IT",
-            pool="fallback",
-            input_cost_per_1m_usd=0.09,
-            output_cost_per_1m_usd=0.27,
-            supports_tools=False,
-        ),
     }
 
-    # Note: Coding fallback set and QA fallback set are also completely disjoint
+    # Note: Coding set and QA/Security set are completely disjoint
     policies = {
         AgentRole.CONCIERGE: AgentModelPolicy(
             role=AgentRole.CONCIERGE,
-            primary_model="gemini-4-hydrogen",
-            fallback_models=["gemini-3.5-flash-lite", "gemma-4-31b-it"],
+            primary_model="openai/gpt-oss-120b",
+            fallback_models=["qwen/qwen3.8-27b", "minimaxai/minimax-m3.1-flash"],
         ),
         AgentRole.INPUT_PROCESSOR: AgentModelPolicy(
             role=AgentRole.INPUT_PROCESSOR,
-            primary_model="gemini-4-hydrogen",
-            fallback_models=["gemini-3.5-flash", "gemini-3.5-flash-lite"],
+            primary_model="openai/gpt-oss-120b",
+            fallback_models=["qwen/qwen3.8-27b", "minimaxai/minimax-m3.1-flash"],
         ),
         AgentRole.PLANNER: AgentModelPolicy(
             role=AgentRole.PLANNER,
-            primary_model="gemini-4-hydrogen",
-            fallback_models=["gemini-3.5-flash", "gemini-3.5-flash-lite"],
+            primary_model="openai/gpt-oss-120b",
+            fallback_models=["qwen/qwen3.8-27b", "minimaxai/minimax-m3.1-flash"],
         ),
         AgentRole.ENGINEERING_MANAGER: AgentModelPolicy(
             role=AgentRole.ENGINEERING_MANAGER,
-            primary_model="gemini-4-hydrogen",
-            fallback_models=["gemini-3.5-flash", "gemini-3.5-flash-lite"],
+            primary_model="openai/gpt-oss-120b",
+            fallback_models=["qwen/qwen3.8-27b", "minimaxai/minimax-m3.1-flash"],
         ),
         AgentRole.CODING: AgentModelPolicy(
             role=AgentRole.CODING,
-            primary_model="gemini-4-neon",
-            fallback_models=["gemini-3.5-flash", "gemma-4-31b-it"],
+            primary_model="openai/gpt-oss-120b",
+            fallback_models=["qwen/qwen3.8-27b", "minimaxai/minimax-m3.1-flash"],
         ),
         AgentRole.DATA_ANALYTICS: AgentModelPolicy(
             role=AgentRole.DATA_ANALYTICS,
-            primary_model="gemini-4-hydrogen",
-            fallback_models=["gemini-3.5-flash-lite", "gemma-4-26b-a4b-it"],
+            primary_model="openai/gpt-oss-120b",
+            fallback_models=["qwen/qwen3.8-27b", "minimaxai/minimax-m3.1-flash"],
         ),
         AgentRole.QA: AgentModelPolicy(
             role=AgentRole.QA,
-            primary_model="gemini-3.8-flash",
-            fallback_models=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+            primary_model="openai/gpt-oss-20b",
+            fallback_models=["nvidia/nemotron-3.5-lightning-30b-a3b", "gemini-3.5-flash-lite"],
         ),
         AgentRole.SECURITY: AgentModelPolicy(
             role=AgentRole.SECURITY,
-            primary_model="gemini-4-carbon",
-            fallback_models=["gemini-3.5-flash", "gemma-4-31b-it"],
+            primary_model="openai/gpt-oss-20b",
+            fallback_models=["nvidia/nemotron-3.5-lightning-30b-a3b", "gemini-3.5-flash-lite"],
         ),
         AgentRole.DEVOPS: AgentModelPolicy(
             role=AgentRole.DEVOPS,
-            primary_model="gemini-4-hydrogen",
-            fallback_models=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+            primary_model="openai/gpt-oss-120b",
+            fallback_models=["qwen/qwen3.8-27b", "minimaxai/minimax-m3.1-flash"],
         ),
     }
 

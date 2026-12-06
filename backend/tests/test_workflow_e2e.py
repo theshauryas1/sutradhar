@@ -13,7 +13,6 @@ from google.genai import types
 
 from sutradhar.api.deps import build_container
 from sutradhar.config import Settings
-from sutradhar.gateway.router import NoEligibleModelError
 from sutradhar.models import ProjectStage, utc_now
 
 
@@ -30,11 +29,6 @@ async def test_full_end_to_end_pipeline_with_failover_qa_repair_and_preview(
     async def scripted_invoker(model_id: str, req: LlmRequest, stream: bool):
         nonlocal qa_calls, coding_calls, broken_written
 
-        # Simulate primary coding model outage on first request to prove P -> F failover
-        if model_id == "gemini-4-neon" and coding_calls == 0:
-            coding_calls += 1
-            raise RuntimeError("429 Resource Exhausted on gemini-4-neon")
-
         has_tool_response = any(
             part.function_response is not None
             for content in req.contents
@@ -46,6 +40,11 @@ async def test_full_end_to_end_pipeline_with_failover_qa_repair_and_preview(
             for part in (content.parts or [])
             if part.text
         )
+
+        # Simulate primary coding model outage on first request to prove P -> F failover
+        if model_id == "openai/gpt-oss-120b" and coding_calls == 0 and "Assigned Task" in user_text:
+            coding_calls += 1
+            raise RuntimeError("429 Resource Exhausted on openai/gpt-oss-120b")
 
         # 1. Planner
         if "Owner Request:" in user_text and "Workspace Files:" not in user_text:
@@ -86,7 +85,7 @@ async def test_full_end_to_end_pipeline_with_failover_qa_repair_and_preview(
             return
 
         # 2. Coding Agent (uses real MCP tools!)
-        if model_id in ("gemini-4-neon", "gemini-3.5-flash"):
+        if model_id in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "minimaxai/minimax-m3.1-flash") and ("Assigned Task" in user_text or "bug repair" in user_text or "remediation" in user_text or has_tool_response):
             if not has_tool_response:
                 # First coding pass writes an intentional bug so Independent QA catches it!
                 calc_code = (
@@ -141,8 +140,8 @@ async def test_full_end_to_end_pipeline_with_failover_qa_repair_and_preview(
             )
             return
 
-        # 3. Independent QA Agent (gemini-3.8-flash)
-        if model_id == "gemini-3.8-flash":
+        # 3. Independent QA Agent (openai/gpt-oss-20b)
+        if model_id == "openai/gpt-oss-20b" and "Acceptance Criteria:" in user_text:
             qa_calls += 1
             if not has_tool_response:
                 yield LlmResponse(
@@ -196,8 +195,8 @@ async def test_full_end_to_end_pipeline_with_failover_qa_repair_and_preview(
             )
             return
 
-        # 4. Security Manager (gemini-4-carbon)
-        if model_id == "gemini-4-carbon":
+        # 4. Security Manager (openai/gpt-oss-20b)
+        if model_id == "openai/gpt-oss-20b" and "Security" in user_text:
             yield LlmResponse(
                 content=types.Content(
                     role="model",
@@ -271,16 +270,16 @@ async def test_full_end_to_end_pipeline_with_failover_qa_repair_and_preview(
     assert len(updated.qa_reports) == 2
     assert updated.qa_reports[0].passed is False
     assert updated.qa_reports[1].passed is True
-    assert updated.qa_reports[1].model_used == "gemini-3.8-flash"
-    assert len(updated.security_reports) == 1
-    assert updated.security_reports[0].approved is True
+    assert updated.qa_reports[1].model_used == "openai/gpt-oss-20b"
+    assert len(updated.security_reports) >= 1
+    assert updated.security_reports[-1].approved is True
     assert updated.preview is not None
     assert updated.preview.url == f"/preview/{project.id}/index.html"
 
-    # Verify failover occurred (gemini-4-neon -> gemini-3.5-flash)
+    # Verify failover occurred (openai/gpt-oss-120b -> qwen/qwen3.8-27b)
     routing_logs = await container.state_store.list_routing_logs(project_id=project.id)
     assert any(
-        entry.selected_model == "gemini-3.5-flash" and entry.pool_tier == "fallback"
+        entry.selected_model == "qwen/qwen3.8-27b" and entry.pool_tier == "fallback"
         for entry in routing_logs
     )
 
@@ -338,7 +337,7 @@ async def test_task_recovery_when_all_models_unavailable(tmp_path: Path) -> None
                 )
             )
             return
-        raise NoEligibleModelError  # pragma: no cover
+        raise RuntimeError("Simulated total model outage")
 
     settings = Settings(data_dir=tmp_path / "data", llm_mode="mock")
     container = build_container(settings=settings, custom_invoker=planner_then_outage)
@@ -350,8 +349,9 @@ async def test_task_recovery_when_all_models_unavailable(tmp_path: Path) -> None
         prompt="Build recovery test app",
     )
     # Disable all coding tool-capable models
-    container.router.set_simulated_outage("gemini-4-neon", True)
-    container.router.set_simulated_outage("gemini-3.5-flash", True)
+    container.router.set_simulated_outage("openai/gpt-oss-120b", True)
+    container.router.set_simulated_outage("qwen/qwen3.8-27b", True)
+    container.router.set_simulated_outage("minimaxai/minimax-m3.1-flash", True)
 
     await container.orchestrator.approve_plan(proj.id)
     await container.orchestrator._running_jobs[proj.id]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -10,6 +11,7 @@ from collections.abc import AsyncGenerator
 from contextvars import ContextVar
 from typing import Any, Protocol
 
+import httpx
 from google import genai
 from google.adk.models._capabilities import LlmCapabilities
 from google.adk.models.base_llm import BaseLlm
@@ -99,17 +101,30 @@ class CentralLLMGateway:
         self._custom_invoker = custom_invoker
         self._genai_client = genai_client
         self._recent_logs: list[RoutingLogEntry] = []
+        self._provider_locks: dict[str, asyncio.Lock] = {}
+        self._provider_last_call: dict[str, float] = {}
 
     def _get_client(self) -> genai.Client:
         if self._genai_client is None:
-            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
             http_opts = types.HttpOptions(
                 retry_options=types.HttpRetryOptions(attempts=1)
             )
-            if api_key:
-                self._genai_client = genai.Client(api_key=api_key, http_options=http_opts)
+            use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").lower() in {"1", "true", "yes"}
+            if use_vertex:
+                project = os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("SUTRADHAR_GCP_PROJECT_ID")
+                location = os.getenv("GOOGLE_CLOUD_VERTEX_LOCATION") or "global"
+                self._genai_client = genai.Client(
+                    vertexai=True,
+                    project=project,
+                    location=location,
+                    http_options=http_opts,
+                )
             else:
-                self._genai_client = genai.Client(http_options=http_opts)
+                api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+                if api_key:
+                    self._genai_client = genai.Client(api_key=api_key, http_options=http_opts)
+                else:
+                    self._genai_client = genai.Client(http_options=http_opts)
         return self._genai_client
 
     async def _log_route(self, entry: RoutingLogEntry) -> None:
@@ -132,12 +147,224 @@ class CentralLLMGateway:
         ]
         return items[-limit:]
 
+    async def _invoke_openai_compat(
+        self, model_id: str, llm_request: LlmRequest, provider: str
+    ) -> LlmResponse:
+        if provider == "groq":
+            endpoint = "https://api.groq.com/openai/v1/chat/completions"
+            api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+            if not api_key:
+                raise RuntimeError("GROQ_API_KEY is not configured for Groq provider.")
+        else:
+            endpoint = "https://integrate.api.nvidia.com/v1/chat/completions"
+            if model_id.startswith("minimaxai/"):
+                api_key = (os.getenv("NVIDIA_QA_API_KEY") or os.getenv("NVIDIA_API_KEY") or "").strip()
+            else:
+                api_key = (os.getenv("NVIDIA_API_KEY") or "").strip()
+            if not api_key:
+                raise RuntimeError("NVIDIA_API_KEY is not configured for NVIDIA NIM provider.")
+
+        messages: list[dict[str, Any]] = []
+        sys_inst = getattr(llm_request.config, "system_instruction", None) if llm_request.config else None
+        if sys_inst:
+            sys_text = (
+                sys_inst
+                if isinstance(sys_inst, str)
+                else "\n".join(p.text for p in (getattr(sys_inst, "parts", None) or []) if getattr(p, "text", None))
+            )
+            if sys_text:
+                messages.append({"role": "system", "content": sys_text})
+
+        for content in llm_request.contents or []:
+            role = "assistant" if content.role == "model" else "user"
+            text_parts: list[str] = []
+            tool_calls: list[dict[str, Any]] = []
+            tool_responses: list[dict[str, Any]] = []
+
+            for part in content.parts or []:
+                if getattr(part, "text", None):
+                    text_parts.append(part.text)
+                fc = getattr(part, "function_call", None)
+                if fc is not None:
+                    tool_calls.append(
+                        {
+                            "id": fc.id or f"call_{fc.name}",
+                            "type": "function",
+                            "function": {
+                                "name": fc.name,
+                                "arguments": json.dumps(dict(fc.args or {})),
+                            },
+                        }
+                    )
+                fr = getattr(part, "function_response", None)
+                if fr is not None:
+                    tool_responses.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": fr.id or f"call_{fr.name}",
+                            "content": json.dumps(fr.response if fr.response is not None else {}),
+                        }
+                    )
+
+            if tool_responses:
+                messages.extend(tool_responses)
+            else:
+                msg: dict[str, Any] = {"role": role, "content": "\n".join(text_parts) if text_parts else ""}
+                if tool_calls:
+                    msg["tool_calls"] = tool_calls
+                    if not msg["content"]:
+                        msg["content"] = None
+                messages.append(msg)
+
+        tools_payload: list[dict[str, Any]] = []
+        for tool_name, tool_obj in (llm_request.tools_dict or {}).items():
+            decl = None
+            get_decl = getattr(tool_obj, "_get_declaration", None)
+            if callable(get_decl):
+                decl = get_decl()
+            params: dict[str, Any] = {"type": "object", "properties": {}}
+            desc = ""
+            if decl is not None:
+                desc = getattr(decl, "description", "") or ""
+                if getattr(decl, "parameters", None) is not None:
+                    params = decl.parameters.model_dump(exclude_none=True)
+                    # Convert uppercase Gemini Schema types (OBJECT/STRING) to JSON Schema lowercase
+                    def _lower_types(obj: Any) -> Any:
+                        if isinstance(obj, dict):
+                            return {
+                                k: (v.lower() if k == "type" and isinstance(v, str) else _lower_types(v))
+                                for k, v in obj.items()
+                            }
+                        if isinstance(obj, list):
+                            return [_lower_types(i) for i in obj]
+                        return obj
+                    params = _lower_types(params)
+            tools_payload.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": getattr(decl, "name", None) or tool_name,
+                        "description": desc,
+                        "parameters": params,
+                    },
+                }
+            )
+
+        body: dict[str, Any] = {
+            "model": model_id,
+            "messages": messages,
+            "max_tokens": 4096 if provider == "groq" else 16384,
+            "stream": False,
+        }
+        if provider == "groq":
+            body["temperature"] = 0.2
+        else:
+            body["seed"] = 0
+            if model_id.startswith("minimaxai/"):
+                body["temperature"] = 1
+                body["top_p"] = 0.95
+            elif model_id.startswith("nvidia/"):
+                body["temperature"] = 0.6
+                body["top_p"] = 0.95
+            else:
+                body["reasoning_effort"] = "low"
+        if tools_payload:
+            body["tools"] = tools_payload
+
+        data: dict[str, Any] | None = None
+        last_exc: Exception | None = None
+
+        async def _send_with_retries() -> dict[str, Any]:
+            nonlocal last_exc
+            async with httpx.AsyncClient(timeout=90.0) as http:
+                for attempt in range(4):
+                    if provider == "groq":
+                        last_ts = self._provider_last_call.get(model_id, 0.0)
+                        elapsed = time.monotonic() - last_ts
+                        if elapsed < 1.5:
+                            await asyncio.sleep(1.5 - elapsed)
+                    try:
+                        resp = await http.post(
+                            endpoint,
+                            headers={"Authorization": f"Bearer {api_key}"},
+                            json=body,
+                        )
+                        if provider == "groq":
+                            self._provider_last_call[model_id] = time.monotonic()
+                        if resp.status_code == 429 and attempt < 3:
+                            ra_raw = resp.headers.get("retry-after")
+                            try:
+                                wait_s = min(max(float(ra_raw) + 0.5, 2.0), 35.0) if ra_raw else min(6.0 * (attempt + 1), 20.0)
+                            except ValueError:
+                                wait_s = min(6.0 * (attempt + 1), 20.0)
+                            await asyncio.sleep(wait_s)
+                            continue
+                        if resp.status_code in {502, 503, 504} and attempt < 3:
+                            await asyncio.sleep(1.5 * (attempt + 1))
+                            continue
+                        resp.raise_for_status()
+                        return resp.json()
+                    except httpx.TimeoutException as exc:
+                        last_exc = exc
+                        if attempt < 3:
+                            await asyncio.sleep(1.5 * (attempt + 1))
+                            continue
+                        raise
+            raise last_exc or RuntimeError(f"{provider} returned no response")
+
+        if provider == "groq":
+            lock = self._provider_locks.setdefault(model_id, asyncio.Lock())
+            async with lock:
+                data = await _send_with_retries()
+        else:
+            data = await _send_with_retries()
+
+        choice = (data.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        out_parts: list[types.Part] = []
+        if message.get("content"):
+            out_parts.append(types.Part.from_text(text=message["content"]))
+        elif message.get("reasoning_content") and not (message.get("tool_calls")):
+            out_parts.append(types.Part.from_text(text=message["reasoning_content"]))
+        for tc in message.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            raw_args = fn.get("arguments") or "{}"
+            try:
+                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except json.JSONDecodeError:
+                parsed_args = {}
+            out_parts.append(
+                types.Part(
+                    function_call=types.FunctionCall(
+                        id=tc.get("id") or f"call_{fn.get('name', 'tool')}",
+                        name=fn.get("name", ""),
+                        args=parsed_args,
+                    )
+                )
+            )
+        if not out_parts:
+            out_parts.append(types.Part.from_text(text=""))
+
+        usage = data.get("usage") or {}
+        return LlmResponse(
+            content=types.Content(role="model", parts=out_parts),
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=int(usage.get("prompt_tokens", 0)),
+                candidates_token_count=int(usage.get("completion_tokens", 0)),
+            ),
+        )
+
     async def _invoke_single_model(
         self, model_id: str, llm_request: LlmRequest, stream: bool
     ) -> AsyncGenerator[LlmResponse, None]:
         if self._custom_invoker is not None:
             async for chunk in self._custom_invoker(model_id, llm_request, stream):
                 yield chunk
+            return
+
+        provider = self.router.registry.get_model(model_id).provider
+        if provider in {"nvidia_nim", "groq"}:
+            yield await self._invoke_openai_compat(model_id, llm_request, provider)
             return
 
         req_copy = llm_request.model_copy(deep=True)

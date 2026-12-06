@@ -8,36 +8,13 @@ steps:
     args:
       - "build"
       - "-f"
-      - "infra/gcp/Dockerfile.gateway"
-      - "-t"
-      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-gateway:$SHORT_SHA"
-      - "."
-
-  - name: "gcr.io/cloud-builders/docker"
-    args:
-      - "build"
-      - "-f"
       - "infra/gcp/Dockerfile.backend"
       - "-t"
-      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:$SHORT_SHA"
+      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:${_TAG}"
       - "."
 
   - name: "gcr.io/cloud-builders/docker"
-    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-gateway:$SHORT_SHA"]
-
-  - name: "gcr.io/cloud-builders/docker"
-    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:$SHORT_SHA"]
-
-  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
-    entrypoint: "gcloud"
-    args:
-      - "run"
-      - "deploy"
-      - "sutradhar-gateway"
-      - "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-gateway:$SHORT_SHA"
-      - "--region=${_REGION}"
-      - "--platform=managed"
-      - "--set-secrets=GOOGLE_API_KEY=sutradhar-google-api-key:latest"
+    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:${_TAG}"]
 
   - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
     entrypoint: "gcloud"
@@ -45,12 +22,16 @@ steps:
       - "run"
       - "deploy"
       - "sutradhar-control-plane"
-      - "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:$SHORT_SHA"
+      - "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/sutradhar-control-plane:${_TAG}"
       - "--region=${_REGION}"
       - "--platform=managed"
-      - "--set-env-vars=SUTRADHAR_ENVIRONMENT=gcp,SUTRADHAR_STORAGE_BACKEND=firestore,SUTRADHAR_BLOB_BACKEND=gcs,SUTRADHAR_ARMOR_BACKEND=gcp,SUTRADHAR_AUTH_MODE=google_oauth"
-      - "--set-secrets=GOOGLE_API_KEY=sutradhar-google-api-key:latest"
+      - "--allow-unauthenticated"
+      - "--set-env-vars=GOOGLE_GENAI_USE_VERTEXAI=false,SUTRADHAR_ENVIRONMENT=gcp,SUTRADHAR_STORAGE_BACKEND=firestore,SUTRADHAR_BLOB_BACKEND=gcs,SUTRADHAR_ARMOR_BACKEND=gcp,SUTRADHAR_QUEUE_BACKEND=pubsub,SUTRADHAR_PUBSUB_TOPIC=sutradhar-events,SUTRADHAR_AUTH_MODE=${_AUTH_MODE},SUTRADHAR_GOOGLE_OAUTH_CLIENT_ID=${_GOOGLE_OAUTH_CLIENT_ID},SUTRADHAR_GCP_PROJECT_ID=$PROJECT_ID,SUTRADHAR_GCP_REGION=${_REGION},SUTRADHAR_GCS_BUCKET=$PROJECT_ID-sutradhar-workspaces,SUTRADHAR_ENABLE_GCP_TELEMETRY=true"
+      - "--set-secrets=GOOGLE_API_KEY=sutradhar-google-api-key:latest,GROQ_API_KEY=sutradhar-groq-api-key:latest,NVIDIA_API_KEY=sutradhar-nvidia-api-key:latest,NVIDIA_QA_API_KEY=sutradhar-nvidia-qa-api-key:latest"
 
 substitutions:
   _REGION: "us-central1"
   _REPO: "sutradhar"
+  _TAG: "latest"
+  _AUTH_MODE: "google_oauth"
+  _GOOGLE_OAUTH_CLIENT_ID: "626272038412-ru4ecj4npnv5rfd7mvqqaak110a7tbhg.apps.googleusercontent.com"

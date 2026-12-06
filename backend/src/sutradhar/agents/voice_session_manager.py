@@ -19,8 +19,10 @@ from google import genai
 from google.genai import types
 
 from sutradhar.agents.prompts import CONCIERGE_LIVE_SYSTEM_PROMPT
+from sutradhar.models import AccountMemory
 from sutradhar.security.armor import ModelArmorScreener
 from sutradhar.security.audit import AuditLogger
+from sutradhar.storage.base import StateStore
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,7 @@ class VoiceSessionState:
     resumption_handle: str | None = None
     active: bool = True
     reconnect_attempts: int = 0
+    memory_summary: str = ""
     history: list[dict[str, str]] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -139,6 +142,7 @@ class VoiceSessionManager:
         on_approve_plan: Callable[[str], Awaitable[Any]],
         live_model: str = "gemini-3.8-live",
         live_connector: Callable[[str, types.LiveConnectConfig], Any] | None = None,
+        state_store: StateStore | None = None,
     ) -> None:
         self.armor = armor
         self.audit = audit
@@ -148,6 +152,7 @@ class VoiceSessionManager:
         self.on_approve_plan = on_approve_plan
         self.live_model = live_model
         self._live_connector = live_connector
+        self.state_store = state_store
         self._sessions: dict[str, VoiceSessionState] = {}
 
     def get_or_create_session(
@@ -190,10 +195,12 @@ class VoiceSessionManager:
 
     def _build_config(self, state: VoiceSessionState) -> types.LiveConnectConfig:
         lang_hint = (
-            "Respond naturally in Hindi or Hinglish (mixed Hindi-English) as preferred by the user. "
-            "Understand English, Hindi, and Hinglish seamlessly."
+            "LANGUAGE MODE: Hindi / Hinglish. Always respond naturally in conversational Hindi or Hinglish "
+            "(everyday mixed Hindi-English, e.g., 'Haan bilkul, chaliye iska architecture plan karte hain') "
+            "unless the user explicitly asks for pure English."
             if state.language == "hi"
-            else "Respond in clear English while naturally understanding English, Hindi, and Hinglish code-switching."
+            else "LANGUAGE MODE: Auto / English. Mirror the user's spoken language: if the user speaks in "
+            "Hindi or Hinglish, respond naturally in Hindi or Hinglish; if they speak in English, respond in clear English."
         )
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
@@ -203,7 +210,18 @@ class VoiceSessionManager:
                 )
             ),
             system_instruction=types.Content(
-                parts=[types.Part(text=f"{CONCIERGE_LIVE_SYSTEM_PROMPT}\n\n{lang_hint}")]
+                parts=[
+                    types.Part(
+                        text=(
+                            f"{CONCIERGE_LIVE_SYSTEM_PROMPT}\n\n{lang_hint}"
+                            + (
+                                f"\n\nOwner Account Memory (do not re-ask known facts):\n{state.memory_summary}"
+                                if state.memory_summary
+                                else ""
+                            )
+                        )
+                    )
+                ]
             ),
             input_audio_transcription=types.AudioTranscriptionConfig(),
             output_audio_transcription=types.AudioTranscriptionConfig(),
@@ -225,7 +243,17 @@ class VoiceSessionManager:
         config = self._build_config(state)
         if self._live_connector is not None:
             return self._live_connector(self.live_model, config)
-        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").lower() in {"1", "true", "yes"}
+        if use_vertex:
+            project = os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("SUTRADHAR_GCP_PROJECT_ID")
+            location = (
+                os.getenv("GOOGLE_CLOUD_LOCATION")
+                or os.getenv("SUTRADHAR_GCP_REGION")
+                or "us-central1"
+            )
+            client = genai.Client(vertexai=True, project=project, location=location)
+            return client.aio.live.connect(model=self.live_model, config=config)
+        api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
         if not api_key:
             raise RuntimeError(
                 "GOOGLE_API_KEY or GEMINI_API_KEY is not configured for Gemini Live API."
@@ -254,6 +282,14 @@ class VoiceSessionManager:
             await websocket.send_json({"type": "error", "message": str(exc)})
             await websocket.close()
             return
+
+        if self.state_store is not None:
+            try:
+                mem = await self.state_store.get_memory(owner_id)
+                if mem and mem.summary.strip():
+                    state.memory_summary = mem.summary.strip()
+            except Exception:
+                pass
 
         await self.audit.log(
             actor=f"owner:{owner_id}",
@@ -379,6 +415,25 @@ class VoiceSessionManager:
         finally:
             if not client_task.done():
                 client_task.cancel()
+            if self.state_store is not None and state.history:
+                try:
+                    user_turns = [h["text"] for h in state.history if h.get("role") == "user" and h.get("text")]
+                    if user_turns:
+                        mem = await self.state_store.get_memory(owner_id)
+                        lines = [
+                            ln.strip()
+                            for ln in (mem.summary.splitlines() if mem else [])
+                            if ln.strip() and not ln.startswith("Recent voice:") and not ln.startswith("Language:")
+                        ]
+                        if not lines:
+                            lines = [f"Owner: {owner_id}"]
+                        lines.append(f"Language: {'Hindi/Hinglish' if state.language == 'hi' else 'English'}")
+                        lines.append(f"Recent voice: {' | '.join(user_turns[-2:])[:120]}")
+                        await self.state_store.save_memory(
+                            AccountMemory(owner_id=owner_id, summary="\n".join(lines[:4]))
+                        )
+                except Exception:
+                    pass
             await self.audit.log(
                 actor=f"owner:{owner_id}",
                 action="voice.session_close",
@@ -405,6 +460,12 @@ class VoiceSessionManager:
                 if kind == "ping":
                     await websocket.send_json({"type": "pong"})
                     continue
+                if kind == "set_language":
+                    new_lang = "hi" if str(msg.get("language", "")).lower() == "hi" else "en"
+                    state.language = new_lang
+                    state.updated_at = datetime.now(UTC)
+                    msg["language"] = new_lang
+                    await websocket.send_json({"type": "language_updated", "language": new_lang})
                 if kind == "text":
                     text = str(msg.get("text", "")).strip()
                     if not text:
@@ -452,6 +513,16 @@ class VoiceSessionManager:
                 await live_session.send_realtime_input(audio_stream_end=True)
             elif kind == "text":
                 await live_session.send_realtime_input(text=msg["text"])
+            elif kind == "set_language":
+                instruction = (
+                    "[Language preference switched to Hindi/Hinglish. From now on, reply naturally in conversational Hindi or Hinglish.]"
+                    if msg.get("language") == "hi"
+                    else "[Language preference switched to English/Auto. Reply in English, or mirror Hindi/Hinglish if the user speaks it.]"
+                )
+                await live_session.send_client_content(
+                    turns=types.Content(role="user", parts=[types.Part(text=instruction)]),
+                    turn_complete=False,
+                )
 
     async def _forward_gemini_to_client(
         self,
@@ -658,4 +729,7 @@ class VoiceSessionManager:
                 types.FunctionResponse(id=fc.id, name=fc.name, response=result)
             )
         if responses:
-            await live_session.send_tool_response(function_responses=responses)
+            try:
+                await live_session.send_tool_response(function_responses=responses)
+            except Exception as exc:
+                logger.warning("Failed to send tool response to closed live session: %s", exc)

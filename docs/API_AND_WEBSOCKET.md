@@ -41,7 +41,7 @@
 - `POST /api/voice/blueprint` — Generate `{ title, summary, input_to_output_steps, architecture_layers, mermaid_flowchart, markdown_doc }` from voice transcripts (`{ transcripts, project_id, topic, language }`).
 
 ### Live Event Stream (SSE)
-- `GET /api/events?project_id=...` — Server-Sent Events stream (`project.updated`, `context.clarification_needed`, `plan.ready`, `task.started`, `task.completed`, `qa.passed`, `qa.failed`, `security.approved`, `preview.ready`, `deployment.completed`, `router.decision`, `router.health`, `security.audit`).
+- `GET /api/events?project_id=...` — Server-Sent Events stream (`project.updated`, `context.clarification_needed`, `plan.ready`, `task.started`, `coding.activity`, `file.ready`, `task.completed`, `qa.passed`, `qa.failed`, `security.approved`, `preview.ready`, `deployment.completed`, `router.decision`, `router.health`, `security.audit`).
 
 ## 3. Gemini Live WebSocket (`/ws/live`)
 Query params: `owner_id`, `lang` (`en` | `hi`), optional `project_id`, optional `session_id` (for seamless reconnection).

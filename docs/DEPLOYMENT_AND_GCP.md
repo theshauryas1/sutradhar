@@ -62,7 +62,16 @@ Manifests live in `infra/gcp/`:
 - `infra/gcp/cloudbuild.yaml` — Builds frontend, builds & pushes Docker images to Artifact Registry, and deploys `sutradhar-gateway` and `sutradhar-control-plane` to Cloud Run.
 - `infra/gcp/cloudrun-backend.yaml` & `infra/gcp/cloudrun-gateway.yaml` — Declarative Cloud Run service specs.
 
-Submit a Cloud Build deployment:
+Submit a Cloud Build deployment (or run the automated setup script `infra/gcp/deploy.ps1`):
 ```powershell
-gcloud builds submit --config infra/gcp/cloudbuild.yaml .
+.\infra\gcp\deploy.ps1 -ProjectId <PROJECT_ID>
 ```
+Or manually:
+```powershell
+gcloud builds submit --config infra/gcp/cloudbuild.yaml --substitutions="_TAG=latest" .
+```
+
+### Live Cloud Run Deployment Notes
+- **Vertex AI:** Set `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT=$PROJECT_ID`, and `GOOGLE_CLOUD_LOCATION=us-central1` (Gemini Live uses `us-central1`; text/ADK models use `global`). Grant `roles/aiplatform.user` to the Cloud Run compute service account.
+- **Persistence & Messaging:** Uses Firestore `(default)`, GCS (`<PROJECT_ID>-sutradhar-workspaces`), Pub/Sub (`sutradhar-events`), and Secret Manager (`sutradhar-google-api-key`).
+- **Live URL:** `https://sutradhar-control-plane-409695228229.us-central1.run.app`

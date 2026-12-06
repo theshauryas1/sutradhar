@@ -171,6 +171,27 @@ export const api = {
     return resp.text();
   },
 
+  downloadZip: async (
+    projectId: string,
+    appName: string,
+    ownerId = DEFAULT_OWNER
+  ): Promise<void> => {
+    const resp = await fetch(`/api/projects/${projectId}/download`, {
+      headers: buildAuthHeaders(ownerId),
+    });
+    if (!resp.ok) throw new Error('Failed to download ZIP archive');
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safe = appName.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase() || projectId;
+    a.download = `${safe}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
   getRoutingLogs: (projectId: string, ownerId = DEFAULT_OWNER) =>
     apiFetch<RoutingLogEntry[]>(
       `/api/projects/${projectId}/routing-logs`,
@@ -182,6 +203,20 @@ export const api = {
       `/api/projects/${projectId}/audit-logs`,
       ownerId
     ),
+
+  getMemory: (ownerId = DEFAULT_OWNER) =>
+    apiFetch<{ owner_id: string; summary: string; updated_at: string }>('/api/memory', ownerId),
+
+  saveMemory: (summary: string, ownerId = DEFAULT_OWNER) =>
+    apiFetch<{ owner_id: string; summary: string; updated_at: string }>('/api/memory', ownerId, {
+      method: 'PUT',
+      body: JSON.stringify({ summary }),
+    }),
+
+  deleteMemory: (ownerId = DEFAULT_OWNER) =>
+    apiFetch<{ status: string; owner_id: string }>('/api/memory', ownerId, {
+      method: 'DELETE',
+    }),
 
   getRouterSnapshot: (ownerId = DEFAULT_OWNER) =>
     apiFetch<RouterSnapshot>('/api/router/snapshot', ownerId),

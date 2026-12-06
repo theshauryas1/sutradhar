@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from sutradhar.models import AuditLogEntry, ProjectRecord, RoutingLogEntry
+from sutradhar.models import AccountMemory, AuditLogEntry, ProjectRecord, RoutingLogEntry
 
 
 class StateStore(ABC):
@@ -37,6 +37,15 @@ class StateStore(ABC):
     async def list_audit_logs(
         self, project_id: str | None = None, limit: int = 100
     ) -> list[AuditLogEntry]: ...
+
+    @abstractmethod
+    async def get_memory(self, owner_id: str) -> AccountMemory | None: ...
+
+    @abstractmethod
+    async def save_memory(self, memory: AccountMemory) -> None: ...
+
+    @abstractmethod
+    async def delete_memory(self, owner_id: str) -> None: ...
 
 
 class BlobStore(ABC):

@@ -3,7 +3,8 @@ FROM python:3.13-slim
 WORKDIR /app
 RUN pip install --no-cache-dir uv
 
-COPY backend/pyproject.toml backend/src ./backend/
+COPY backend/pyproject.toml ./backend/
+COPY backend/src ./backend/src
 
 WORKDIR /app/backend
 RUN uv pip install --system --no-cache .

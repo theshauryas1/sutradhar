@@ -6,7 +6,7 @@ from pathlib import Path
 
 import aiosqlite
 
-from sutradhar.models import AuditLogEntry, ProjectRecord, RoutingLogEntry
+from sutradhar.models import AccountMemory, AuditLogEntry, ProjectRecord, RoutingLogEntry
 from sutradhar.storage.base import BlobStore, StateStore
 
 
@@ -46,6 +46,15 @@ class SQLiteStateStore(StateStore):
                     id TEXT PRIMARY KEY,
                     project_id TEXT,
                     created_at TEXT NOT NULL,
+                    payload TEXT NOT NULL
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS account_memories (
+                    owner_id TEXT PRIMARY KEY,
+                    updated_at TEXT NOT NULL,
                     payload TEXT NOT NULL
                 )
                 """
@@ -172,6 +181,31 @@ class SQLiteStateStore(StateStore):
                 )
             rows = await cursor.fetchall()
             return [AuditLogEntry.model_validate_json(r[0]) for r in reversed(rows)]
+
+    async def get_memory(self, owner_id: str) -> AccountMemory | None:
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "SELECT payload FROM account_memories WHERE owner_id = ?",
+                (owner_id,),
+            )
+            row = await cursor.fetchone()
+            return AccountMemory.model_validate_json(row[0]) if row else None
+
+    async def save_memory(self, memory: AccountMemory) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                INSERT OR REPLACE INTO account_memories (owner_id, updated_at, payload)
+                VALUES (?, ?, ?)
+                """,
+                (memory.owner_id, memory.updated_at.isoformat(), memory.model_dump_json()),
+            )
+            await db.commit()
+
+    async def delete_memory(self, owner_id: str) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("DELETE FROM account_memories WHERE owner_id = ?", (owner_id,))
+            await db.commit()
 
 
 class LocalBlobStore(BlobStore):

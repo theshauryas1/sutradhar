@@ -81,7 +81,7 @@ def test_api_health_auth_isolation_and_armor(tmp_path: Path) -> None:
 
         # Chaos toggle endpoint works
         chaos = client.post(
-            "/api/router/chaos/gemini-4-neon",
+            "/api/router/chaos/openai/gpt-oss-120b",
             headers={"X-Sutradhar-User": "alice@test.local"},
             json={"down": True, "reason": "test outage"},
         )

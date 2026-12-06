@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from sutradhar.models import AuditLogEntry, ProjectRecord, RoutingLogEntry
+from sutradhar.models import AccountMemory, AuditLogEntry, ProjectRecord, RoutingLogEntry
 from sutradhar.storage.base import BlobStore, StateStore
 
 
@@ -82,6 +82,23 @@ class FirestoreStateStore(StateStore):
         items = [AuditLogEntry.model_validate(d.to_dict()) async for d in query.stream()]
         items.sort(key=lambda e: e.created_at)
         return items[-limit:]
+
+    async def get_memory(self, owner_id: str) -> AccountMemory | None:
+        assert self._client is not None
+        snap = await self._client.collection("sutradhar_memories").document(owner_id).get()
+        if not snap.exists:
+            return None
+        return AccountMemory.model_validate(snap.to_dict())
+
+    async def save_memory(self, memory: AccountMemory) -> None:
+        assert self._client is not None
+        await self._client.collection("sutradhar_memories").document(memory.owner_id).set(
+            memory.model_dump(mode="json")
+        )
+
+    async def delete_memory(self, owner_id: str) -> None:
+        assert self._client is not None
+        await self._client.collection("sutradhar_memories").document(owner_id).delete()
 
 
 class CloudSQLPostgresStateStore(StateStore):
@@ -243,6 +260,15 @@ class CloudSQLPostgresStateStore(StateStore):
                 )
             rows = await cur.fetchall()
             return [AuditLogEntry.model_validate_json(r[0]) for r in reversed(rows)]
+
+    async def get_memory(self, owner_id: str) -> AccountMemory | None:
+        return None
+
+    async def save_memory(self, memory: AccountMemory) -> None:
+        return None
+
+    async def delete_memory(self, owner_id: str) -> None:
+        return None
 
 
 class GCSBlobStore(BlobStore):

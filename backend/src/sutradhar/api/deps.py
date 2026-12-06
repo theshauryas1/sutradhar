@@ -127,6 +127,7 @@ def build_container(
         on_get_project=state_store.get_project,
         on_approve_plan=orchestrator.approve_plan,
         live_model=cfg.live_voice_model,
+        state_store=state_store,
     )
 
     return AppContainer(

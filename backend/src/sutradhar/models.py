@@ -313,3 +313,11 @@ class ProjectRecord(BaseModel):
     error_message: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
+
+
+class AccountMemory(BaseModel):
+    """Compact 2-4 line plain-text memory per Google account."""
+
+    owner_id: str
+    summary: str = ""
+    updated_at: datetime = Field(default_factory=utc_now)

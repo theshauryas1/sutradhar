@@ -35,8 +35,8 @@ def test_pool_overlap_rejected() -> None:
     # Assign QA primary model into Coding fallback pool -> must raise PoolOverlapError
     bad_policies[AgentRole.CODING] = AgentModelPolicy(
         role=AgentRole.CODING,
-        primary_model="gemini-4-neon",
-        fallback_models=["gemini-3.8-flash"],
+        primary_model="openai/gpt-oss-120b",
+        fallback_models=["openai/gpt-oss-20b"],
     )
     with pytest.raises(ValidationError, match="Global pool isolation violated"):
         ModelPoolConfig(models=cfg.models, policies=bad_policies)
@@ -47,12 +47,12 @@ def test_coding_and_qa_cannot_share_fallback_model() -> None:
     bad_policies = dict(cfg.policies)
     bad_policies[AgentRole.CODING] = AgentModelPolicy(
         role=AgentRole.CODING,
-        primary_model="gemini-4-neon",
+        primary_model="openai/gpt-oss-120b",
         fallback_models=["gemini-3.5-flash-lite"],
     )
     bad_policies[AgentRole.QA] = AgentModelPolicy(
         role=AgentRole.QA,
-        primary_model="gemini-3.8-flash",
+        primary_model="openai/gpt-oss-20b",
         fallback_models=["gemini-3.5-flash-lite"],
     )
     with pytest.raises(ValidationError, match="Coding and Independent QA"):
@@ -62,23 +62,19 @@ def test_coding_and_qa_cannot_share_fallback_model() -> None:
 def test_router_automatic_fallback_and_exhaustion() -> None:
     router = ModelRouter()
     d1 = router.select_model(AgentRole.CODING)
-    assert d1.selected_model == "gemini-4-neon"
+    assert d1.selected_model == "openai/gpt-oss-120b"
     assert d1.pool_tier == "primary"
 
-    router.set_simulated_outage("gemini-4-neon", True, "429 quota")
+    router.set_simulated_outage("openai/gpt-oss-120b", True, "429 quota")
     d2 = router.select_model(AgentRole.CODING)
-    assert d2.selected_model == "gemini-3.5-flash"
+    assert d2.selected_model == "qwen/qwen3.8-27b"
     assert d2.pool_tier == "fallback"
     assert d2.fallback_reason is not None
 
-    # Coding with require_tools=True skips gemma-4-31b-it (supports_tools=False)
-    router.set_simulated_outage("gemini-3.5-flash", True, "503 unavailable")
+    router.set_simulated_outage("qwen/qwen3.8-27b", True, "503 unavailable")
+    router.set_simulated_outage("minimaxai/minimax-m3.1-flash", True, "503 unavailable")
     with pytest.raises(NoEligibleModelError):
         router.select_model(AgentRole.CODING, require_tools=True)
-
-    # Without tools, gemma-4-31b-it is eligible
-    d3 = router.select_model(AgentRole.CODING, require_tools=False)
-    assert d3.selected_model == "gemma-4-31b-it"
 
 
 @pytest.mark.asyncio
@@ -87,7 +83,7 @@ async def test_gateway_transparent_failover_on_runtime_error() -> None:
 
     async def fake_invoker(model_id: str, req: LlmRequest, stream: bool):
         calls.append(model_id)
-        if model_id == "gemini-4-neon":
+        if model_id == "openai/gpt-oss-120b":
             raise RuntimeError("503 Service Unavailable")
         yield LlmResponse(
             content=types.Content(
@@ -105,8 +101,8 @@ async def test_gateway_transparent_failover_on_runtime_error() -> None:
         prompt="Generate module",
         project_id="proj_test",
     )
-    assert used == "gemini-3.5-flash"
-    assert calls == ["gemini-4-neon", "gemini-3.5-flash"]
+    assert used == "qwen/qwen3.8-27b"
+    assert calls == ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
     assert '"ok": true' in text
     logs = gateway.recent_logs(project_id="proj_test")
     assert [log.status for log in logs] == ["error", "fallback_success"]

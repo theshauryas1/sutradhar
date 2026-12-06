@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
-  CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   FileCode2,
   Rocket,
@@ -81,35 +81,29 @@ export function WorkspacePreviewPanel({
                 <Clock size={12} />
                 Expires: {new Date(preview.expires_at).toLocaleString()}
               </span>
-              {preview.promoted_to_production ? (
-                <span className="pill green">PRODUCTION LIVE</span>
-              ) : (
-                <span className="pill blue">Gate 2: Awaiting Owner Approval</span>
-              )}
+              <span className="pill blue">Temporary Preview (24h)</span>
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-            <a href={preview.url} target="_blank" rel="noreferrer" className="btn">
+            <a href={preview.url} target="_blank" rel="noreferrer" className="btn btn-success">
               <ExternalLink size={14} />
               Open Temporary Preview
             </a>
-            {preview.production_url && (
-              <a
-                href={preview.production_url}
-                target="_blank"
-                rel="noreferrer"
-                className="btn btn-success"
-              >
-                <ExternalLink size={14} />
-                Open Production Release
-              </a>
-            )}
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => void api.downloadZip(project.id, project.name, ownerId)}
+            >
+              <Download size={14} />
+              Download ZIP
+            </button>
           </div>
 
           <iframe
             title="Sutradhar Temporary Preview"
-            src={preview.promoted_to_production && preview.production_url ? preview.production_url : preview.url}
+            src={preview.url}
             className="preview-frame"
           />
 
@@ -123,21 +117,12 @@ export function WorkspacePreviewPanel({
                 alignItems: 'center',
               }}
             >
-              <button
-                type="button"
-                className="btn btn-success"
-                disabled={busy}
-                onClick={() => handleDeployDecision(true)}
-              >
-                <CheckCircle2 size={16} />
-                Approve Production Deployment
-              </button>
               <input
                 className="input"
                 style={{ flex: 1, minWidth: 240 }}
                 value={changeFeedback}
                 onChange={(e) => setChangeFeedback(e.target.value)}
-                placeholder="Or request changes to send back to Coding Agent..."
+                placeholder="Request changes to send back to Coding Agent..."
               />
               <button
                 type="button"

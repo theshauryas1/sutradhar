@@ -14,12 +14,12 @@ flowchart LR
     Gate1 -- Revise --> Planner
     Gate1 -- Approved --> EngMgr["Engineering Manager (Google ADK)"]
 
-    EngMgr --> Coding["Coding Agent (gemini-4-neon)"]
-    EngMgr --> Analytics["Data Analytics Agent (gemini-4-hydrogen)"]
-    Coding --> QA["Independent QA Agent (gemini-3.8-flash)"]
+    EngMgr --> Coding["Coding Agent (openai/gpt-oss-120b)"]
+    EngMgr --> Analytics["Data Analytics Agent (openai/gpt-oss-120b)"]
+    Coding --> QA["Independent QA Agent (openai/gpt-oss-20b)"]
     Analytics --> QA
     QA -- Tests fail --> Coding
-    QA -- Tests pass --> Security["Security Manager (gemini-4-carbon)"]
+    QA -- Tests pass --> Security["Security Manager (openai/gpt-oss-20b)"]
     Security -- Security issues --> Coding
     Security -- Approved --> DevOps["DevOps Agent"]
 
@@ -36,11 +36,11 @@ flowchart LR
 
 | Role | Primary Pool ($P$) | Fallback Pool ($F$) |
 |---|---|---|
-| Planning / Manager / DevOps | `gemini-4-hydrogen` | `gemini-3.5-flash`, `gemini-3.5-flash-lite` |
-| Coding Agent | `gemini-4-neon` | `gemini-3.5-flash`, `gemma-4-31b-it` |
-| Data Analytics Agent | `gemini-4-hydrogen` | `gemini-3.5-flash-lite`, `gemma-4-26b-a4b-it` |
-| Independent QA Agent | `gemini-3.8-flash` | `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` |
-| Security Manager | `gemini-4-carbon` | `gemini-3.5-flash`, `gemma-4-31b-it` |
+| Planning / Manager / DevOps / Input | `openai/gpt-oss-120b` (Groq) | `qwen/qwen3.8-27b` (Groq), `minimaxai/minimax-m3.1-flash` (NVIDIA NIM) |
+| Coding Agent | `openai/gpt-oss-120b` (Groq) | `qwen/qwen3.8-27b` (Groq), `minimaxai/minimax-m3.1-flash` (NVIDIA NIM) |
+| Data Analytics Agent | `openai/gpt-oss-120b` (Groq) | `qwen/qwen3.8-27b` (Groq), `minimaxai/minimax-m3.1-flash` (NVIDIA NIM) |
+| Independent QA Agent | `openai/gpt-oss-20b` (Groq) | `nvidia/nemotron-3.5-lightning-30b-a3b` (NVIDIA NIM), `gemini-3.5-flash-lite` |
+| Security Manager | `openai/gpt-oss-20b` (Groq) | `nvidia/nemotron-3.5-lightning-30b-a3b` (NVIDIA NIM), `gemini-3.5-flash-lite` |
 | Voice Concierge | `gemini-3.8-live` | Real-time Gemini Live WebSocket |
 
 - $P \cap F = \varnothing$ is validated at startup by `ModelPoolConfig`.

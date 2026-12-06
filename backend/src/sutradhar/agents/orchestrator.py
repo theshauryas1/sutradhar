@@ -37,6 +37,7 @@ from sutradhar.ingestion.pipeline import (
 )
 from sutradhar.mcp_servers.workspace_mcp import WorkspaceSandbox
 from sutradhar.models import (
+    AccountMemory,
     AgentRole,
     ChatMessage,
     DevelopmentPlan,
@@ -110,6 +111,21 @@ class SutradharOrchestrator:
         self.input_pipeline = input_pipeline or MultimodalInputPipeline(gateway=gateway)
         self._running_jobs: dict[str, asyncio.Task[None]] = {}
         self._audit_offsets: dict[str, int] = {}
+
+    async def _upsert_memory_line(self, owner_id: str, line: str) -> None:
+        existing_mem = await self.state_store.get_memory(owner_id)
+        prefix = line.split(":", 1)[0] + ":"
+        existing_lines = [
+            ln.strip()
+            for ln in (existing_mem.summary.splitlines() if existing_mem else [])
+            if ln.strip() and not ln.startswith(prefix)
+        ]
+        if not existing_lines:
+            existing_lines = [f"Owner: {owner_id}"]
+        new_lines = (existing_lines[:3] + [line])[:4]
+        await self.state_store.save_memory(
+            AccountMemory(owner_id=owner_id, summary="\n".join(new_lines))
+        )
 
     async def _save_and_broadcast(
         self, project: ProjectRecord, event_type: str = "project.updated"
@@ -231,6 +247,82 @@ class SutradharOrchestrator:
             )
         return toolsets
 
+    async def _emit_live_activity(
+        self,
+        *,
+        project: ProjectRecord,
+        role: AgentRole,
+        task_id: str | None,
+        part: Any,
+    ) -> None:
+        """Broadcast real-time tool/text progress for coding and verification agents."""
+        fn_call = getattr(part, "function_call", None)
+        if fn_call is not None:
+            fn_name = getattr(fn_call, "name", None) or "tool"
+            raw_args = getattr(fn_call, "args", None)
+            args = raw_args if isinstance(raw_args, dict) else {}
+            rel_path = str(args.get("relative_path") or args.get("path") or "").strip()
+            command = str(args.get("command") or "").strip()
+            if fn_name == "write_workspace_file" and rel_path:
+                detail = f"Writing {rel_path}"
+            elif fn_name == "read_workspace_file" and rel_path:
+                detail = f"Reading {rel_path}"
+            elif fn_name == "delete_workspace_file" and rel_path:
+                detail = f"Deleting {rel_path}"
+            elif fn_name == "run_workspace_checks":
+                detail = f"Running checks: {command or 'pytest -q'}"
+            elif fn_name == "search_workspace":
+                detail = f"Searching workspace: {args.get('query', '')}"
+            elif fn_name == "list_workspace_files":
+                detail = "Listing workspace files"
+            else:
+                detail = f"{fn_name}({rel_path or command})".rstrip("()")
+
+            if task_id:
+                for t in project.tasks:
+                    if t.id == task_id and t.status == TaskStatus.RUNNING:
+                        t.output_summary = detail
+                        break
+
+            await self.event_bus.publish(
+                event_type="coding.activity",
+                project_id=project.id,
+                payload={
+                    "task_id": task_id,
+                    "role": role.value,
+                    "kind": "tool_call",
+                    "tool": fn_name,
+                    "path": rel_path or None,
+                    "detail": detail,
+                },
+            )
+            return
+
+        fn_resp = getattr(part, "function_response", None)
+        if fn_resp is not None:
+            fn_name = getattr(fn_resp, "name", None) or ""
+            if fn_name == "write_workspace_file":
+                await self.event_bus.publish(
+                    event_type="file.ready",
+                    project_id=project.id,
+                    payload={"task_id": task_id, "role": role.value},
+                )
+            return
+
+        text = getattr(part, "text", None)
+        if isinstance(text, str) and text.strip():
+            snippet = " ".join(text.strip().split())[:200]
+            await self.event_bus.publish(
+                event_type="coding.activity",
+                project_id=project.id,
+                payload={
+                    "task_id": task_id,
+                    "role": role.value,
+                    "kind": "message",
+                    "detail": snippet,
+                },
+            )
+
     async def _run_adk_agent(
         self,
         *,
@@ -279,6 +371,12 @@ class SutradharOrchestrator:
             ):
                 if getattr(event, "content", None) and event.content.parts:
                     for part in event.content.parts:
+                        await self._emit_live_activity(
+                            project=project,
+                            role=role,
+                            task_id=task_id,
+                            part=part,
+                        )
                         if getattr(part, "text", None):
                             final_texts.append(part.text)
         finally:
@@ -411,6 +509,10 @@ class SutradharOrchestrator:
                 ),
             )
         )
+        await self._upsert_memory_line(
+            project.owner_id,
+            f"Recent chat: {plan.app_name} — {plan.summary[:120]}",
+        )
         await self._save_and_broadcast(project, event_type="plan.ready")
         return project
 
@@ -466,6 +568,10 @@ class SutradharOrchestrator:
                 ),
             )
         )
+        await self._upsert_memory_line(
+            project.owner_id,
+            f"Recent chat: {plan.app_name} — {plan.summary[:120]}",
+        )
         await self._save_and_broadcast(project, event_type="plan.ready")
         return project
 
@@ -499,6 +605,10 @@ class SutradharOrchestrator:
             resource=plan.plan_id,
             project_id=project.id,
         )
+        await self._upsert_memory_line(
+            project.owner_id,
+            f"Recent chat: {plan.app_name} — {plan.summary[:120]}",
+        )
         await self._save_and_broadcast(project, event_type="plan.ready")
         return project
 
@@ -509,6 +619,11 @@ class SutradharOrchestrator:
             f"Project Name: {project.name}",
             f"Owner Request: {project.prompt}",
         ]
+        memory = await self.state_store.get_memory(project.owner_id)
+        if memory and memory.summary.strip():
+            prompt_parts.append(
+                f"Owner Account Memory (do not re-ask known facts):\n{memory.summary.strip()}"
+            )
         if project.unified_context is not None and (
             project.resources or project.clarifications
         ):
@@ -663,40 +778,49 @@ class SutradharOrchestrator:
             # 1. Execute incomplete Coding & Data Analytics tasks in dependency order
             await self._execute_engineering_tasks(project)
 
-            # 2. Independent QA <-> Coding repair loop + Security <-> Coding remediation loop
+            # 2. Parallel Independent QA + Security Review with combined remediation loop
             qa_passed = False
             sec_passed = False
+            max_attempts = max(self.settings.max_qa_retries, self.settings.max_security_retries) + 1
 
-            for sec_attempt in range(1, self.settings.max_security_retries + 2):
-                qa_passed = await self._run_qa_loop(project)
-                if not qa_passed:
-                    project.stage = ProjectStage.FAILED
-                    project.error_message = (
-                        f"Independent QA still failing after {self.settings.max_qa_retries} repair retries."
-                    )
-                    await self._save_and_broadcast(project, event_type="qa.exhausted")
-                    return
+            for attempt in range(1, max_attempts + 1):
+                qa_report, sec_report = await asyncio.gather(
+                    self._run_qa_once(project, attempt=attempt),
+                    self._run_security_review(project, attempt=attempt),
+                )
+                qa_passed = qa_report.passed
+                sec_passed = sec_report.approved
 
-                sec_report = await self._run_security_review(project, attempt=sec_attempt)
-                if sec_report.approved:
-                    sec_passed = True
+                if qa_passed and sec_passed:
                     break
 
-                if sec_attempt > self.settings.max_security_retries:
+                if attempt >= max_attempts:
                     project.stage = ProjectStage.FAILED
-                    project.error_message = (
-                        "Security Manager blocked release after max remediation attempts."
-                    )
-                    await self._save_and_broadcast(project, event_type="security.blocked")
+                    if not sec_passed:
+                        project.error_message = (
+                            "Security Manager blocked release after max remediation attempts."
+                        )
+                        await self._save_and_broadcast(project, event_type="security.blocked")
+                    else:
+                        project.error_message = (
+                            f"Independent QA still failing after {self.settings.max_qa_retries} repair retries."
+                        )
+                        await self._save_and_broadcast(project, event_type="qa.exhausted")
                     return
 
+                remediation_parts: list[str] = []
+                if not qa_passed:
+                    remediation_parts.append(
+                        "Independent QA failures:\n" + qa_report.model_dump_json(indent=2)
+                    )
+                if not sec_passed:
+                    remediation_parts.append(
+                        "Security Manager findings:\n" + sec_report.model_dump_json(indent=2)
+                    )
                 await self._run_coding_remediation(
                     project,
-                    title=f"Security remediation (attempt {sec_attempt})",
-                    instructions=(
-                        "Fix all security findings reported by the Security Manager:\n"
-                        + sec_report.model_dump_json(indent=2)
-                    ),
+                    title=f"QA & Security remediation (attempt {attempt})",
+                    instructions="\n\n".join(remediation_parts),
                 )
 
             if not (qa_passed and sec_passed):
@@ -732,20 +856,34 @@ class SutradharOrchestrator:
     async def _execute_engineering_tasks(self, project: ProjectRecord) -> None:
         assert project.plan is not None
         completed_ids = {t.id for t in project.tasks if t.status == TaskStatus.COMPLETED}
+        save_lock = asyncio.Lock()
+        file_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        seen_files: set[str] = set(self.blob_store.list_files(project.owner_id, project.id))
 
-        while True:
-            pending = [t for t in project.tasks if t.status != TaskStatus.COMPLETED]
-            if not pending:
-                break
-            ready = [
-                t for t in pending if all(dep in completed_ids for dep in t.depends_on)
-            ]
-            task = ready[0] if ready else pending[0]
-            task.status = TaskStatus.RUNNING
-            task.updated_at = utc_now()
-            project.stage = ProjectStage.CODING
-            await self._save_and_broadcast(project, event_type="task.started")
+        async def _streaming_file_scanner() -> None:
+            while True:
+                rel = await file_queue.get()
+                if rel is None:
+                    break
+                try:
+                    content = self.blob_store.read_file(project.owner_id, project.id, rel)
+                    verdict = await self.armor.screen_output(content)
+                    await self.event_bus.publish(
+                        event_type="file.ready",
+                        owner_id=project.owner_id,
+                        project_id=project.id,
+                        payload={
+                            "file": rel,
+                            "clean": verdict.allowed,
+                            "findings": verdict.findings,
+                        },
+                    )
+                except Exception as exc:
+                    logger.warning("Streaming file scan skipped for %s: %s", rel, exc)
 
+        scanner_task = asyncio.create_task(_streaming_file_scanner())
+
+        async def _run_single_task(task: TaskRecord) -> None:
             role = (
                 AgentRole.DATA_ANALYTICS
                 if task.assigned_role == AgentRole.DATA_ANALYTICS
@@ -774,88 +912,125 @@ class SutradharOrchestrator:
                 task_id=task.id,
                 use_mcp=True,
             )
-            task.status = TaskStatus.COMPLETED
-            task.last_model_used = result.model_used
-            task.output_summary = result.text[:1000]
-            task.updated_at = utc_now()
-            completed_ids.add(task.id)
-            await self._save_and_broadcast(project, event_type="task.completed")
+            async with save_lock:
+                for rel in self.blob_store.list_files(project.owner_id, project.id):
+                    if rel not in seen_files:
+                        seen_files.add(rel)
+                        await file_queue.put(rel)
+                task.status = TaskStatus.COMPLETED
+                task.last_model_used = result.model_used
+                task.output_summary = result.text[:1000]
+                task.updated_at = utc_now()
+                completed_ids.add(task.id)
+                await self._save_and_broadcast(project, event_type="task.completed")
 
-    async def _run_qa_loop(self, project: ProjectRecord) -> bool:
+        coding_primary = self.gateway.router.registry.get_policy(AgentRole.CODING).primary_model
+        serialize_coding = (
+            self.gateway.router.registry.get_model(coding_primary).provider
+            in {"groq", "nvidia_nim"}
+        )
+
+        try:
+            while True:
+                pending = [t for t in project.tasks if t.status != TaskStatus.COMPLETED]
+                if not pending:
+                    break
+                ready = [
+                    t for t in pending if all(dep in completed_ids for dep in t.depends_on)
+                ]
+                if serialize_coding:
+                    batch = [ready[0]] if ready else [pending[0]]
+                else:
+                    batch = ready if ready else [pending[0]]
+                for task in batch:
+                    task.status = TaskStatus.RUNNING
+                    task.updated_at = utc_now()
+                project.stage = ProjectStage.CODING
+                await self._save_and_broadcast(project, event_type="task.started")
+                await asyncio.gather(*(_run_single_task(task) for task in batch))
+        finally:
+            await file_queue.put(None)
+            await scanner_task
+
+    async def _run_qa_once(self, project: ProjectRecord, attempt: int) -> QAReport:
         assert project.plan is not None
         ws_dir = Path(self.blob_store.workspace_path(project.owner_id, project.id))
         sandbox = WorkspaceSandbox(ws_dir, role="qa")
 
-        for attempt in range(1, self.settings.max_qa_retries + 2):
-            project.stage = ProjectStage.QA_TESTING
-            await self._save_and_broadcast(project, event_type="qa.started")
+        project.stage = ProjectStage.QA_TESTING
+        await self._save_and_broadcast(project, event_type="qa.started")
 
-            files = self.blob_store.list_files(project.owner_id, project.id)
-            criteria = [
-                c for t in project.plan.tasks for c in t.acceptance_criteria
-            ]
-            qa_prompt = (
-                f"App Name: {project.plan.app_name}\n"
-                f"Workspace Files: {files}\n"
-                f"Acceptance Criteria: {criteria}\n\n"
-                "Inspect workspace files with read-only MCP tools, run `run_workspace_checks` if tests/code exist, "
-                "and return your strict JSON QAReport."
-            )
-            res = await self._run_adk_agent(
-                project=project,
-                role=AgentRole.QA,
-                instruction=QA_SYSTEM_PROMPT,
-                prompt=qa_prompt,
-                task_id=f"qa_attempt_{attempt}",
-                use_mcp=True,
-            )
-            raw = _extract_json_block(res.text)
+        files = self.blob_store.list_files(project.owner_id, project.id)
+        criteria = [
+            c for t in project.plan.tasks for c in t.acceptance_criteria
+        ]
+        qa_prompt = (
+            f"App Name: {project.plan.app_name}\n"
+            f"Workspace Files: {files}\n"
+            f"Acceptance Criteria: {criteria}\n\n"
+            "Inspect workspace files with read-only MCP tools, run `run_workspace_checks` if tests/code exist, "
+            "and return your strict JSON QAReport."
+        )
+        res = await self._run_adk_agent(
+            project=project,
+            role=AgentRole.QA,
+            instruction=QA_SYSTEM_PROMPT,
+            prompt=qa_prompt,
+            task_id=f"qa_attempt_{attempt}",
+            use_mcp=True,
+        )
+        raw = _extract_json_block(res.text)
 
-            # Ground QA verdict with real test runner evidence if Python tests exist
-            test_files = [f for f in files if "test" in f.lower() and f.endswith(".py")]
-            cmd_output = ""
-            deterministic_fail = False
-            if test_files:
-                check = sandbox.run_checks("pytest -q")
-                cmd_output = f"{check['stdout']}\n{check['stderr']}".strip()
-                if not check["passed"]:
-                    deterministic_fail = True
+        # Ground QA verdict with real test runner evidence if Python tests exist
+        test_files = [f for f in files if "test" in f.lower() and f.endswith(".py")]
+        cmd_output = ""
+        deterministic_fail = False
+        if test_files:
+            check = sandbox.run_checks("pytest -q")
+            cmd_output = f"{check['stdout']}\n{check['stderr']}".strip()
+            if not check["passed"]:
+                deterministic_fail = True
 
-            issues = [QAIssue.model_validate(i) for i in raw.get("issues", [])]
-            passed = bool(raw.get("passed", False)) and not deterministic_fail
-            if deterministic_fail and not issues:
-                issues.append(
-                    QAIssue(
-                        severity="high",
-                        description="Automated pytest execution failed inside workspace sandbox.",
-                        reproduction=cmd_output[:500],
-                    )
+        issues = [QAIssue.model_validate(i) for i in raw.get("issues", [])]
+        passed = bool(raw.get("passed", False)) and not deterministic_fail
+        if deterministic_fail and not issues:
+            issues.append(
+                QAIssue(
+                    severity="high",
+                    description="Automated pytest execution failed inside workspace sandbox.",
+                    reproduction=cmd_output[:500],
                 )
+            )
 
-            report = QAReport(
-                project_id=project.id,
-                attempt=attempt,
-                model_used=res.model_used,
-                passed=passed,
-                tests_run=int(raw.get("tests_run", len(test_files))),
-                tests_passed=0 if deterministic_fail else int(raw.get("tests_passed", 0)),
-                tests_failed=max(1, int(raw.get("tests_failed", 1))) if deterministic_fail else int(raw.get("tests_failed", 0)),
-                summary=str(raw.get("summary", "QA inspection completed.")),
-                issues=issues,
-                command_output=cmd_output,
-            )
-            project.qa_reports.append(report)
-            await self.audit.log(
-                actor=f"agent:qa:{res.model_used}",
-                action="qa.verify",
-                resource=project.id,
-                outcome="success" if report.passed else "error",
-                project_id=project.id,
-                details={"attempt": attempt, "passed": report.passed, "issues": len(report.issues)},
-            )
-            await self._save_and_broadcast(
-                project, event_type="qa.passed" if report.passed else "qa.failed"
-            )
+        report = QAReport(
+            project_id=project.id,
+            attempt=attempt,
+            model_used=res.model_used,
+            passed=passed,
+            tests_run=int(raw.get("tests_run", len(test_files))),
+            tests_passed=0 if deterministic_fail else int(raw.get("tests_passed", 0)),
+            tests_failed=max(1, int(raw.get("tests_failed", 1))) if deterministic_fail else int(raw.get("tests_failed", 0)),
+            summary=str(raw.get("summary", "QA inspection completed.")),
+            issues=issues,
+            command_output=cmd_output,
+        )
+        project.qa_reports.append(report)
+        await self.audit.log(
+            actor=f"agent:qa:{res.model_used}",
+            action="qa.verify",
+            resource=project.id,
+            outcome="success" if report.passed else "error",
+            project_id=project.id,
+            details={"attempt": attempt, "passed": report.passed, "issues": len(report.issues)},
+        )
+        await self._save_and_broadcast(
+            project, event_type="qa.passed" if report.passed else "qa.failed"
+        )
+        return report
+
+    async def _run_qa_loop(self, project: ProjectRecord) -> bool:
+        for attempt in range(1, self.settings.max_qa_retries + 2):
+            report = await self._run_qa_once(project, attempt=attempt)
             if report.passed:
                 return True
             if attempt > self.settings.max_qa_retries:
@@ -986,16 +1161,21 @@ class SutradharOrchestrator:
         )
         project.preview = preview
         project.stage = ProjectStage.AWAITING_DEPLOY_APPROVAL
-        project.messages.append(
+
+        await self._upsert_memory_line(
+            project.owner_id,
+            f"Recent build: {project.plan.app_name} — {project.plan.summary[:120]}",
+        )
+        project.messages = [
             ChatMessage(
                 role="concierge",
                 source="workflow",
                 content=(
-                    f"Temporary preview is live at {preview.url} (expires in 24 hours). "
-                    "Review it and approve production deployment or request changes."
+                    f"Build ready for '{project.plan.app_name}': {project.plan.summary} "
+                    "Use Preview or Download ZIP below."
                 ),
             )
-        )
+        ]
         await self.audit.log(
             actor=f"agent:devops:{res.model_used}",
             action="preview.create",

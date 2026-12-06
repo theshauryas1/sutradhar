@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
+import { CheckCircle2, ClipboardList, Download, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import type { ProjectRecord } from '../types';
 
@@ -49,16 +49,54 @@ export function PlanApprovalPanel({ ownerId, project, onUpdated }: Props) {
     }
   };
 
+  const handleDownloadArchitecture = () => {
+    const lines = [
+      `# ${plan.app_name} — Architecture Plan (v${plan.version})`,
+      '',
+      '## Summary',
+      plan.summary,
+      '',
+      '## Tech Stack',
+      ...Object.entries(plan.tech_stack).map(([k, v]) => `- **${k}:** ${v}`),
+      '',
+      '## Modules',
+      ...plan.modules.map((m) => `- **${m.name}** (${m.owner_agent}): ${m.summary}`),
+      '',
+      '## Execution Tasks',
+      ...plan.tasks.map((t, idx) => `${idx + 1}. **${t.title}** (${t.assigned_role}) — ${t.description}`),
+      '',
+      ...(plan.security_requirements.length > 0
+        ? ['## Security Requirements', ...plan.security_requirements.map((s) => `- ${s}`)]
+        : []),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safe = plan.app_name.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase() || 'architecture';
+    a.download = `${safe}-architecture.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">
           <ClipboardList size={18} color="#38bdf8" />
-          2. Requirements & Architecture Plan (v{plan.version}) — {plan.app_name}
+          Architecture Plan (v{plan.version}) — {plan.app_name}
         </h2>
-        <span className={`pill ${plan.approved ? 'green' : 'amber'}`}>
-          {plan.approved ? 'Owner Approved' : 'Gate 1: Awaiting Owner Approval'}
-        </span>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button type="button" className="btn" onClick={handleDownloadArchitecture} style={{ padding: '5px 10px', fontSize: '0.78rem' }}>
+            <Download size={14} />
+            Download Plan
+          </button>
+          <span className={`pill ${plan.approved ? 'green' : 'amber'}`}>
+            {plan.approved ? 'Approved' : 'Awaiting Approval'}
+          </span>
+        </div>
       </div>
 
       <p style={{ marginTop: 0, color: 'var(--text-muted)', fontSize: '0.88rem' }}>{plan.summary}</p>

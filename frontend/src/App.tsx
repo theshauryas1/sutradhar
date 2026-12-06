@@ -12,6 +12,7 @@ import { WorkspacePreviewPanel } from './components/WorkspacePreviewPanel';
 import { useGeminiLive } from './hooks/useGeminiLive';
 import type {
   AuditLogEntry,
+  LiveCodingEntry,
   ProjectRecord,
   RouterSnapshot,
   RoutingLogEntry,
@@ -39,6 +40,7 @@ export function App() {
   const [routingLogs, setRoutingLogs] = useState<RoutingLogEntry[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [files, setFiles] = useState<string[]>([]);
+  const [liveCodingLogs, setLiveCodingLogs] = useState<LiveCodingEntry[]>([]);
   const [liveStatus, setLiveStatus] = useState('connecting');
 
   // Composer & Multimodal Attach State
@@ -160,6 +162,7 @@ export function App() {
   }, [ownerId, signedInEmail]);
 
   useEffect(() => {
+    setLiveCodingLogs([]);
     const qs = selectedId ? `?project_id=${encodeURIComponent(selectedId)}` : '';
     const es = new EventSource(`/api/events${qs}`);
     es.onopen = () => setLiveStatus('connected');
@@ -168,6 +171,38 @@ export function App() {
     const onUpdate = () => {
       void refreshAll(selectedId);
     };
+
+    const onCodingActivity = (rawEvent: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(rawEvent.data) as {
+          timestamp?: string;
+          payload?: {
+            role?: string;
+            task_id?: string | null;
+            kind?: 'tool_call' | 'message';
+            tool?: string;
+            path?: string | null;
+            detail?: string;
+          };
+        };
+        const p = parsed.payload;
+        if (!p?.detail) return;
+        const entry: LiveCodingEntry = {
+          id: `${parsed.timestamp ?? Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: parsed.timestamp ?? new Date().toISOString(),
+          role: p.role ?? 'coding',
+          task_id: p.task_id ?? null,
+          kind: p.kind ?? 'tool_call',
+          tool: p.tool,
+          path: p.path ?? null,
+          detail: p.detail,
+        };
+        setLiveCodingLogs((prev) => [...prev.slice(-24), entry]);
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    };
+    es.addEventListener('coding.activity', onCodingActivity as EventListener);
 
     const events = [
       'connected',
@@ -181,6 +216,7 @@ export function App() {
       'project.failed',
       'task.started',
       'task.completed',
+      'file.ready',
       'qa.started',
       'qa.passed',
       'qa.failed',
@@ -202,6 +238,15 @@ export function App() {
       es.close();
     };
   }, [refreshAll, selectedId]);
+
+  useEffect(() => {
+    const buildingStages = ['orchestrating', 'coding', 'qa_testing', 'security_review', 'building'];
+    if (!activeProject || !buildingStages.includes(activeProject.stage)) return;
+    const timer = window.setInterval(() => {
+      void refreshAll(activeProject.id);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [activeProject, refreshAll]);
 
   const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(e.target.files ?? []);
@@ -547,6 +592,9 @@ export function App() {
                   <AgentPipelinePanel
                     ownerId={ownerId}
                     project={activeProject}
+                    files={files}
+                    liveCodingLogs={liveCodingLogs}
+                    onOpenFiles={() => setFilesPanelOpen(true)}
                     onUpdated={(proj) => {
                       setActiveProject(proj);
                       void refreshAll(proj.id);

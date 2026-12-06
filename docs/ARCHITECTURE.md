@@ -22,16 +22,16 @@ flowchart TB
     end
 
     subgraph L2["3. Planning & Gate 1"]
-        Planner["ADK Planning Agent (gemini-4-hydrogen)"]
+        Planner["ADK Planning Agent (openai/gpt-oss-120b)"]
         Gate1{"Owner Approves Plan?"}
     end
 
     subgraph L3["4. Google ADK Multi-Agent Engineering"]
         EngMgr["Engineering Manager"]
-        Coding["Coding Agent (gemini-4-neon)"]
-        Analytics["Data Analytics Agent (gemini-4-hydrogen)"]
-        QA["Independent QA Agent (gemini-3.8-flash)"]
-        Security["Security Manager (gemini-4-carbon)"]
+        Coding["Coding Agent (openai/gpt-oss-120b)"]
+        Analytics["Data Analytics Agent (openai/gpt-oss-120b)"]
+        QA["Independent QA Agent (openai/gpt-oss-20b)"]
+        Security["Security Manager (openai/gpt-oss-20b)"]
         DevOps["DevOps Agent"]
     end
 
@@ -79,11 +79,11 @@ Enforced at startup and config updates by `ModelPoolConfig` in `backend/src/sutr
 
 | Agent Role | Primary Pool ($P$) | Fallback Pool ($F$) | Tool Support |
 |---|---|---|---|
-| `coding` | `gemini-4-neon` | `gemini-3.5-flash`, `gemma-4-31b-it` | Yes (`neon`, `3.5-flash`) |
-| `qa` | `gemini-3.8-flash` | `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` | Yes |
-| `security` | `gemini-4-carbon` | `gemini-3.5-flash`, `gemma-4-31b-it` | Yes (`carbon`, `3.5-flash`) |
-| `data_analytics` | `gemini-4-hydrogen` | `gemini-3.5-flash-lite`, `gemma-4-26b-a4b-it` | Yes (`hydrogen`, `3.5-flash-lite`) |
-| `planner` / `engineering_manager` / `devops` / `input_processor` | `gemini-4-hydrogen` | `gemini-3.5-flash`, `gemini-3.5-flash-lite` | Yes |
+| `coding` | `openai/gpt-oss-120b` | `qwen/qwen3.8-27b`, `minimaxai/minimax-m3.1-flash` | Yes |
+| `qa` | `openai/gpt-oss-20b` | `nvidia/nemotron-3.5-lightning-30b-a3b`, `gemini-3.5-flash-lite` | Yes |
+| `security` | `openai/gpt-oss-20b` | `nvidia/nemotron-3.5-lightning-30b-a3b`, `gemini-3.5-flash-lite` | Yes |
+| `data_analytics` | `openai/gpt-oss-120b` | `qwen/qwen3.8-27b`, `minimaxai/minimax-m3.1-flash` | Yes |
+| `planner` / `engineering_manager` / `devops` / `input_processor` | `openai/gpt-oss-120b` | `qwen/qwen3.8-27b`, `minimaxai/minimax-m3.1-flash` | Yes |
 | `concierge` (Live Voice) | `gemini-3.8-live` | Real-time WebSocket resumption / `send_client_content` | Non-blocking Live tools |
 
 ## 3. Continuous Voice-to-Voice Architecture

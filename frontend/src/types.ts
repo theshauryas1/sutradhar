@@ -318,3 +318,14 @@ export interface VoiceBlueprint {
   markdown_doc: string;
   model_used?: string;
 }
+
+export interface LiveCodingEntry {
+  id: string;
+  timestamp: string;
+  role: string;
+  task_id?: string | null;
+  kind: 'tool_call' | 'message';
+  tool?: string;
+  path?: string | null;
+  detail: string;
+}

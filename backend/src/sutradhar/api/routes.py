@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
+import re
+import zipfile
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -15,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from sutradhar.api.deps import AppContainer, get_container, get_current_owner
 from sutradhar.ingestion.pipeline import RawDatabaseInput, RawUploadInput
-from sutradhar.models import AgentRole, ProjectRecord
+from sutradhar.models import AccountMemory, AgentRole, ProjectRecord
 
 router = APIRouter(prefix="/api")
 
@@ -108,6 +111,40 @@ async def auth_me(
         if container.settings.auth_mode == "google_oauth"
         else "Local Dev Workspace Identity",
     }
+
+
+class MemoryUpdateRequest(BaseModel):
+    summary: str = Field(max_length=1000)
+
+
+@router.get("/memory")
+async def get_account_memory(
+    owner_id: OwnerDep,
+    container: ContainerDep,
+) -> AccountMemory:
+    mem = await container.state_store.get_memory(owner_id)
+    return mem or AccountMemory(owner_id=owner_id, summary="")
+
+
+@router.put("/memory")
+async def update_account_memory(
+    req: MemoryUpdateRequest,
+    owner_id: OwnerDep,
+    container: ContainerDep,
+) -> AccountMemory:
+    lines = [ln.strip() for ln in req.summary.splitlines() if ln.strip()][:4]
+    mem = AccountMemory(owner_id=owner_id, summary="\n".join(lines))
+    await container.state_store.save_memory(mem)
+    return mem
+
+
+@router.delete("/memory")
+async def delete_account_memory(
+    owner_id: OwnerDep,
+    container: ContainerDep,
+) -> dict[str, str]:
+    await container.state_store.delete_memory(owner_id)
+    return {"status": "deleted", "owner_id": owner_id}
 
 
 @router.get("/projects")
@@ -275,6 +312,31 @@ async def deploy_decision(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/projects/{project_id}/download")
+async def download_project_zip(
+    project_id: str,
+    owner_id: OwnerDep,
+    container: ContainerDep,
+) -> StreamingResponse:
+    project = await _load_owned_project(container, project_id, owner_id)
+    files = container.blob_store.list_files(project.owner_id, project.id)
+    if not files:
+        raise HTTPException(status_code=404, detail="No generated files available to download yet.")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel in files:
+            content = container.blob_store.read_file(project.owner_id, project.id, rel)
+            zf.writestr(rel, content)
+    buf.seek(0)
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "-", project.name).strip("-").lower() or project.id
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.zip"'},
+    )
+
+
 @router.get("/projects/{project_id}/files")
 async def list_project_files(
     project_id: str,
@@ -338,7 +400,7 @@ async def router_snapshot(
     return snap
 
 
-@router.post("/router/chaos/{model_id}")
+@router.post("/router/chaos/{model_id:path}")
 async def toggle_model_outage(
     model_id: str,
     req: ChaosToggleRequest,
@@ -361,7 +423,7 @@ async def toggle_model_outage(
     return state.model_dump(mode="json")
 
 
-@router.post("/router/reset/{model_id}")
+@router.post("/router/reset/{model_id:path}")
 async def reset_model_health(
     model_id: str,
     container: ContainerDep,
