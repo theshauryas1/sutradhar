@@ -1,5 +1,7 @@
 # Sutradhar — Autonomous Multi-Agent Software Engineering Platform
 
+https://github.com/user-attachments/assets/5f28383c-15db-4134-90be-6c9536557433
+
 Sutradhar is a voice-controlled, multi-agent software engineering platform built around Google ADK, Gemini Live API, a centralized LLM Gateway & Model Router with disjoint primary/fallback pools ($P \cap F = \varnothing$), sandboxed MCP tool servers, independent QA & security review loops, 24-hour temporary previews, and human approval gates.
 
 ## Architecture Flowchart
